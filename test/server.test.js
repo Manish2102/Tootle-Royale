@@ -17,7 +17,7 @@ before(async () => {
 after(() => proc.kill());
 
 class Client {
-  static async open(name, token = `t-${name}`) { const c = new Client(); c.got = []; c.snaps = []; c.ws = new WebSocket(`ws://localhost:${PORT}/ws`); c.ws.binaryType = 'arraybuffer'; c.ws.on('message', (d, bin) => { if (bin) c.snaps.push(decodeSnapshot(new DataView(d))); else c.got.push(JSON.parse(d.toString())); }); await new Promise((r) => c.ws.on('open', r)); c.send({ t: 'hello', name, cos: {}, token }); return c; }
+  static async open(name, token = `t-${name}`, port = PORT) { const c = new Client(); c.got = []; c.snaps = []; c.ws = new WebSocket(`ws://localhost:${port}/ws`); c.ws.binaryType = 'arraybuffer'; c.ws.on('message', (d, bin) => { if (bin) c.snaps.push(decodeSnapshot(new DataView(d))); else c.got.push(JSON.parse(d.toString())); }); await new Promise((r) => c.ws.on('open', r)); c.send({ t: 'hello', name, cos: {}, token }); return c; }
   send(m) { this.ws.send(JSON.stringify(m)); }
   async wait(t, ok = () => true, ms = 4000) { for (let i = 0; i < ms / 20; i++) { const m = this.got.findLast((q) => q.t === t && ok(q)); if (m) return m; await sleep(20); } throw new Error(`no "${t}" arrived; saw ${[...new Set(this.got.map((m) => m.t))]}`); }
 }
@@ -61,4 +61,13 @@ test('two friends share a raft and both of them steer it', async () => {
   const x1 = off(); await hold([b], -Math.PI / 2, true, 600); assert.ok(off() - x1 < -1, `Starboard pushes the other way: ${(off() - x1).toFixed(1)}`); await sleep(1100);
   await hold([a, b], 0, true, 500); await a.wait('raft', (m) => m.e === 'sync'); assert.ok(Math.abs(vx()) < 12);
   a.ws.send(Buffer.from([2, 0, 0, 0, 0, 1])); a.ws.send(Buffer.from([2, 127, 192, 0, 0, 1, 255])); await sleep(120); assert.ok(Number.isFinite(off()), 'bad raft packets are ignored'); a.ws.close(); b.ws.close();
+});
+
+test('a full server gives up empty rooms first, and never a room with someone in it', async () => {
+  const port = PORT + 2001, p = spawn(process.execPath, ['server/index.js'], { env: { ...process.env, PORT: String(port), MAX_ROOMS: '2' }, stdio: ['ignore', 'pipe', 'inherit'] }); let up = ''; p.stdout.on('data', (d) => { up += d; }); for (let i = 0; i < 60 && !up.includes('is live'); i++) await sleep(100);
+  try {
+    const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => Client.open(n, n, port))); a.send({ t: 'create' }); const { code } = await a.wait('joined'); b.send({ t: 'create' }); await b.wait('joined');
+    c.send({ t: 'create' }); assert.match((await c.wait('err')).m, /full/); b.ws.close(); await sleep(150); c.send({ t: 'create' }); await c.wait('joined');
+    const d = await Client.open('D', 'D', port); d.send({ t: 'join', code }); assert.equal((await d.wait('joined')).code, code, 'the busy room is still there'); for (const q of [a, c, d]) q.ws.close();
+  } finally { p.kill(); }
 });

@@ -61,7 +61,10 @@ function newCode() {
 const cleanText = (s, n) => String(s ?? '').replace(/[\u0000-\u001f\u007f​-‏‪-‮<>]/g, '').trim().slice(0, n);
 
 function openRoom(opts) {
-  if (rooms.size >= MAX_ROOMS) return null;
+  if (rooms.size >= MAX_ROOMS) { // empty rooms wait 45 s for a dropped player; when space runs out, people who are here come first
+    const idle = [...rooms.values()].filter((r) => !r.online.length).sort((a, b) => a.emptySince - b.emptySince)[0]; if (!idle) return null;
+    idle.dead = true; rooms.delete(idle.code);
+  }
   const r = new Room(newCode(), opts); rooms.set(r.code, r); r.fitBots(); return r;
 }
 
