@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <title>Tootle Royale</title>
+  <meta name="description" content="A fart-powered multiplayer party game. Make a room, share the link, let it rip." />
+  <meta name="theme-color" content="#ff5fa2" />
+  <meta property="og:title" content="Tootle Royale" />
+  <meta property="og:description" content="Join my room. Bring beans." />
+  <link rel="icon" href="/icon.svg" />
+</head>
+<body>
+  <canvas id="game" tabindex="-1"></canvas>
+  <div id="stink"></div>
+  <div id="touch" hidden>
+    <div id="stick"><i></i></div>
+    <div class="tbtns">
+      <button data-btn="blast" aria-label="Cheek blast">💥</button>
+      <button data-btn="dive" aria-label="Dive">🤸</button>
+      <button data-btn="turbo" aria-label="Turbo toot">💨</button>
+      <button data-btn="jump" class="big" aria-label="Jump or fart-jump">⬆️</button>
+    </div>
+  </div>
+  <div id="ui"></div>
+  <div id="boot"><b>💨</b><p>Soaking the beans…</p></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: tootle-royale
+    runtime: node
+    plan: free # sleeps after 15 idle minutes; change to 0.5c-512mb for always-on
+    region: singapore # cannot be changed later: pick the one nearest your players
+    buildCommand: npm ci && npm run build
+    startCommand: node server/index.js
+    healthCheckPath: /healthz
+    autoDeployTrigger: commit
+    numInstances: 1 # rooms live in memory, so never more than one
+    envVars:
+      - key: MAX_ROOMS
+        value: "4" # about what the free plan's 0.1 CPU can run smoothly; raise it on a bigger plan
