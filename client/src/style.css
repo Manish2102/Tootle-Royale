@@ -93,3 +93,8 @@ h1, h2, h3 { font-family: var(--disp); font-weight: 400; letter-spacing: .3px; }
 .rafting .tbtns [data-btn]:not(.big) { display: none; } .rafting .tbtns { grid-template-columns: 116px; } .rafting .tbtns .big { width: 116px; height: 116px; font-size: 54px; } .tbtns .big.ripe { box-shadow: 0 0 0 7px rgba(200, 255, 61, .6); }
 .is-touch .coach { top: 148px; font-size: 14px; padding: 7px 12px; max-width: 92vw; white-space: normal; flex-wrap: wrap; justify-content: center; }
 .is-touch .fuse.chase { top: 138px; bottom: auto; font-size: 16px; } /* phones: under the gas bar, not over the raft */
+/* lobby: everybody has to be ready */
+.btn small { font-size: .62em; opacity: .85; margin-left: 10px; padding: 1px 9px 2px; border-radius: 99px; background: rgba(42, 22, 80, .22); } .btn.go { animation: ripe2 .8s ease-in-out infinite alternate; } @keyframes ripe2 { to { transform: scale(1.03); filter: brightness(1.1); } }
+.readyt { text-align: center; font-weight: 800; line-height: 1.25; min-height: 1.25em; margin: 0; } .readyt.hot { color: var(--pink); } .pl .st.no { color: #b0651b; } .intro .wait { background: var(--yel); color: var(--ink); }
+@media (prefers-reduced-motion: reduce) { .btn.go { animation: none; } }
+.lv button .hot { margin-left: auto; font-size: 13px; } .intro .rd.hard { background: linear-gradient(#ff8a1f, #e8352b); transform: rotate(2deg); margin-bottom: -6px; }

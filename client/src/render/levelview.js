@@ -4,8 +4,10 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { material, worldUV, vertexMat, rim, canvas, tex, mix } from './materials.js';
 import { RiverView } from './riverview.js';
+import { WALL, wallZ } from '@shared/levels/hard.js';
 import { DecoSet, BUILD, fuse, sph, cyl, rbox, cached, isShared, torus, lathe } from './deco.js';
 
+const C2 = new THREE.Color(), C3 = new THREE.Color('#7dff6a').multiplyScalar(1.35);
 const D = new THREE.Object3D(), m4 = new THREE.Matrix4(), qA = new THREE.Quaternion(), vA = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
 const SOLO = new Set(['whoopee', 'bumper', 'conveyor', 'puddle', 'net', 'fan', 'nozzle', 'glove']);
 
@@ -21,10 +23,10 @@ export class LevelView {
     this.engine = engine; this.L = level; this.T = engine.theme; this.group = new THREE.Group(); engine.scene.add(this.group);
     this.motions = level.motions.map((m) => { const g = new THREE.Group(); g.userData.fn = m.fn; this.group.add(g); return g; });
     this.p = [0, 0, 0]; this.q = [0, 0, 0, 1];
-    this.squash = new Map(); this.timed = []; this.doors = []; this.falling = []; this.scroll = []; this.fans = []; this.own = [];
+    this.squash = new Map(); this.timed = []; this.doors = []; this.falling = []; this.scroll = []; this.fans = []; this.saws = []; this.own = []; this.lit = new Map();
     this.buildPieces(); if (level.tiles) this.buildTiles(); if (level.river) this.river = new RiverView(engine, level, this.group, this.own);
     this.deco = new DecoSet(level.deco); this.group.add(this.deco.group); this.buildPickups();
-    if (level.type === 'tag') this.discoLights();
+    if (level.type === 'tag') this.discoLights(); if (level.walls) this.buildHints();
     engine.liquid.visible = !level.river;
   }
   color(c) { return typeof c === 'string' && c.length === 1 ? this.T[c] : c; }
@@ -42,7 +44,7 @@ export class LevelView {
     for (const p of this.L.pieces) {
       if (p.look.hide) continue;
       const M = material(p.look.m, this.color(p.look.c), p.look.c2 ? this.color(p.look.c2) : '#ffffff');
-      const solo = SOLO.has(p.look.m) || p.door !== undefined || p.vanishAt !== undefined, g = this.special(p) || this.geometry(p, M);
+      const solo = SOLO.has(p.look.m) || p.look.m === 'saw' || p.door !== undefined || p.vanishAt !== undefined, g = this.special(p) || this.geometry(p, M);
       if (solo) {
         let mat = M.mat;
         if (p.look.m === 'conveyor') { mat = M.mat.clone(); rim(mat, 0.15); mat.map = M.mat.map.clone(); mat.map.needsUpdate = true; this.scroll.push([mat.map, p.look.s]); this.own.push(mat); }
@@ -52,7 +54,7 @@ export class LevelView {
         if (p.bounce || p.bump) this.squash.set(p.i, { mesh, v: 0, x: 0, k: p.bump ? 1 : 0 });
         if (p.door !== undefined) this.doors[p.door] = { mesh, z: p.lp[2] };
         if (p.vanishAt !== undefined) this.timed.push({ mesh, at: p.vanishAt, y: mesh.position.y, kind: p.kind });
-        if (p.look.m === 'fan') this.addFan(p, mesh);
+        if (p.look.m === 'fan') this.addFan(p, mesh); if (p.look.m === 'saw') { const s = new THREE.Group(); s.position.copy(mesh.position); s.quaternion.copy(mesh.quaternion); mesh.parent.add(s); s.add(mesh); mesh.position.set(0, 0, 0); mesh.quaternion.identity(); this.saws.push([mesh, p.look.s || 1]); }
         continue;
       }
       g.applyMatrix4(m4.compose(vA.set(...p.lp), qA.set(...p.lq), one)); const flat = g.index ? g.toNonIndexed() : g;
@@ -69,6 +71,7 @@ export class LevelView {
       return fuse([[g, c], [torus(r * 1.0, 0.12, 10, 44), mix('#' + c.getHexString(), '#ffffff', 0.45), { r: [Math.PI / 2, 0, 0] }], [cyl(0.34, 0.5, 1.3, 16), c, { p: [r * 1.12, 0, 0], r: [0, 0, -Math.PI / 2] }], [torus(0.36, 0.12, 8, 18), mix('#' + c.getHexString(), '#ffffff', 0.45), { p: [r * 1.12 + 0.66, 0, 0], r: [0, Math.PI / 2, 0] }]]);
     }
     if (p.look.m === 'glove') return fuse([[sph(p.r, 28, 20), '#ff3148'], [sph(p.r * 0.42, 16, 12), '#ff3148', { p: [p.r * 0.2, p.r * 0.35, p.r * 0.8], s: [1.4, 0.9, 1] }], [cyl(p.r * 0.72, p.r * 0.85, p.r * 0.7, 20), '#ffffff', { p: [-p.r * 0.95, 0, 0], r: [0, 0, Math.PI / 2] }], [torus(p.r * 0.75, 0.08, 8, 24), '#ffd23f', { p: [-p.r * 0.7, 0, 0], r: [0, Math.PI / 2, 0] }]]);
+    if (p.look.m === 'saw') return fuse([[cyl(p.r * 0.9, p.r * 0.9, p.hy * 1.5, 40), '#e6edf8'], [cyl(p.r * 0.34, p.r * 0.34, p.hy * 2.4, 24), '#ff5c4d'], [cyl(p.r * 0.1, p.r * 0.1, p.hy * 3, 12), '#ffd23f'], ...Array.from({ length: 22 }, (_, i) => { const a = i / 22 * 6.2832; return [new THREE.ConeGeometry(p.r * 0.13, p.r * 0.3, 4), '#c3cddd', { p: [Math.sin(a) * p.r * 0.93, 0, Math.cos(a) * p.r * 0.93], r: [Math.PI / 2, 0, -a - 0.5, 'YXZ'], s: [1, 1, 0.6] }]; })]);
     if (p.look.m === 'nozzle') return fuse([[cyl(p.r, p.r * 1.05, p.hy * 2, 24), '#f4f8ff'], [cyl(p.r * 0.7, p.r * 0.7, p.hy * 2 + 0.06, 24), '#5fc8ff'], [torus(p.r * 0.95, 0.12, 8, 28), '#ff6ba6', { p: [0, p.hy, 0], r: [Math.PI / 2, 0, 0] }]]);
     return null;
   }
@@ -78,12 +81,24 @@ export class LevelView {
   }
 
   buildTiles() {
-    const L = this.L, R = L.tileR, shape = new THREE.Shape(); for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3, r = R * 0.9; shape[i ? 'lineTo' : 'moveTo'](Math.cos(a) * r, Math.sin(a) * r); }
+    if (this.L.tileBox) return this.buildSlices(); const L = this.L, R = L.tileR, shape = new THREE.Shape(); for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3, r = R * 0.9; shape[i ? 'lineTo' : 'moveTo'](Math.cos(a) * r, Math.sin(a) * r); }
     const g = new THREE.ExtrudeGeometry(shape, { depth: 0.46, bevelEnabled: true, bevelSize: 0.12, bevelThickness: 0.12, bevelSegments: 3 }); g.rotateX(-Math.PI / 2); g.translate(0, -0.58, 0); worldUV(g, 2.9);
     const M = material('crumpet', '#ffffff'); this.tileMesh = new THREE.InstancedMesh(g, M.mat, L.tiles.length); this.tileMesh.castShadow = this.tileMesh.receiveShadow = true; this.tileMesh.frustumCulled = false;
     const c = new THREE.Color(), cols = ['#f7b45e', '#f08552', '#ffd27a'];
     L.tiles.forEach((t, i) => { D.position.set(t.x, t.y, t.z); D.rotation.set(0, 0, 0); D.scale.setScalar(1); D.updateMatrix(); this.tileMesh.setMatrixAt(i, D.matrix); c.set(cols[t.layer]).offsetHSL(0, 0, (((i * 7919) % 100) / 100 - 0.5) * 0.07); this.tileMesh.setColorAt(i, c); t.c = c.clone(); });
     this.tileFx = new Map(); this.group.add(this.tileMesh);
+  }
+  /** Square slices of cheese. They all look exactly the same: that is the joke. */
+  buildSlices() {
+    const L = this.L, [w, h] = L.tileBox, g = new RoundedBoxGeometry(w - 0.06, h, w - 0.06, 3, 0.13); g.translate(0, -h / 2, 0); worldUV(g, 3); const M = material('cheese', '#ffffff'), c = new THREE.Color();
+    this.tileMesh = new THREE.InstancedMesh(g, M.mat, L.tiles.length); this.tileMesh.castShadow = this.tileMesh.receiveShadow = true; this.tileMesh.frustumCulled = false; D.rotation.set(0, 0, 0); D.scale.setScalar(1);
+    L.tiles.forEach((t, i) => { D.position.set(t.x, t.y, t.z); D.updateMatrix(); this.tileMesh.setMatrixAt(i, D.matrix); c.set('#ffca45').offsetHSL(0, 0, (((i * 7919) % 100) / 100 - 0.5) * 0.06); this.tileMesh.setColorAt(i, c); t.c = c.clone(); }); this.tileFx = new Map(); this.group.add(this.tileMesh);
+  }
+  /** A solid slice lights up while somebody is on it, then forgets. Returns true when it was dark. */
+  light(i, time) { const was = this.lit.get(i); this.lit.set(i, time); return was === undefined || time - was > 1.6; }
+  /** Squeaky Bum Time: warning lanes on the floor for the walls that come from behind. */
+  buildHints() {
+    const g = new THREE.PlaneGeometry(WALL.w - 0.2, 7.6).rotateX(-Math.PI / 2); this.hints = Array.from({ length: WALL.cols }, (_, c) => { const m = new THREE.MeshBasicMaterial({ color: '#ff2d55', transparent: true, opacity: 0, depthWrite: false }); this.own.push(m); const q = new THREE.Mesh(g, m); q.position.set((c - (WALL.cols - 1) / 2) * WALL.w, 0.06, 0); q.renderOrder = 1; this.group.add(q); return q; });
   }
   crumble(i, at) { if (this.tileMesh && !this.tileFx.has(i)) { this.tileFx.set(i, at); this.tileMesh.setColorAt(i, new THREE.Color('#ff5a3c').lerp(this.L.tiles[i].c, 0.35)); this.tileMesh.instanceColor.needsUpdate = true; } }
 
@@ -119,7 +134,9 @@ export class LevelView {
     for (const d of this.doors) if (d?.shake > 0) { d.shake -= dt; d.mesh.position.z = d.z + Math.sin(d.shake * 90) * 0.12 * Math.max(0, d.shake) * 2.5; }
     for (let i = this.falling.length - 1; i >= 0; i--) { const f = this.falling[i]; f.t += dt; f.v.y -= 26 * dt; f.m.position.addScaledVector(f.v, dt); f.m.rotation.x += f.r.x * dt; f.m.rotation.y += f.r.y * dt; f.m.rotation.z += f.r.z * dt; if (f.t > 3) { f.m.visible = false; this.falling.splice(i, 1); } }
     for (const [m, s] of this.scroll) m.offset.y -= s * dt / 3;
-    for (const f of this.fans) f.rotation.y += dt * 13;
+    for (const f of this.fans) f.rotation.y += dt * 13; for (const [m, s] of this.saws) m.rotation.y += dt * 15 * s;
+    if (this.lit.size) { let q = false; for (const [i, at] of this.lit) { const k = 1 - (time - at) / 1.6; if (this.tileFx.has(i)) continue; q = true; this.tileMesh.setColorAt(i, C2.copy(this.L.tiles[i].c).lerp(C3, Math.max(0, k) * 0.85)); if (k <= 0) this.lit.delete(i); } if (q) this.tileMesh.instanceColor.needsUpdate = true; }
+    if (this.hints) { let w = null; for (const a of this.L.walls) { const e = a.at - t; if (a.dir < 0 && e > -0.25 && e < 1.9) { w = a; break; } } this.behind = w; const k = w ? Math.min(1, (1.9 - (w.at - t)) * 3) * (0.42 + Math.sin(time * 16) * 0.16) : 0; this.hints.forEach((m, c) => { m.visible = k > 0.01; if (w) { m.material.color.set(w.pat[c] === 2 ? '#ff2d55' : w.pat[c] ? '#ffb02e' : '#4dff88'); m.material.opacity = k; } }); }
     this.pick.forEach((p, i) => { const on = now > p.until; p.pop += ((on ? 1 : 0) - p.pop) * Math.min(1, dt * 10); p.g.visible = p.pop > 0.03; if (!p.g.visible) return; p.g.scale.setScalar(p.pop); p.g.position.y = p.y + Math.sin(time * 2.4 + i) * 0.16; p.m.rotation.y += dt * 2; p.halo.quaternion.copy(cam.quaternion); });
     this.river?.update(t, time, dt, cam, this.used);
     if (this.spots) for (const { l, i } of this.spots) { const a = time * (0.7 + i * 0.2) + i * 2.1; l.position.set(Math.sin(a) * 13, 6 + Math.sin(a * 1.7) * 2, Math.cos(a) * 13); }

@@ -1,6 +1,6 @@
 // One room = one party. Owns the show state machine, bots, rafts, ball, bombs and scoring.
 import {
-  STEP, TICK_HZ, PHASE, INTRO_TIME, COUNTDOWN, OUTRO_TIME, RESULTS_TIME, PODIUM_TIME, DEFAULT_SETTINGS, MAX_PLAYERS,
+  STEP, TICK_HZ, PHASE, INTRO_TIME, COUNTDOWN, READY_TIME, PUBLIC_WAIT, LOAD_WAIT, OUTRO_TIME, RESULTS_TIME, PODIUM_TIME, DEFAULT_SETTINGS, MAX_PLAYERS,
   ST, FLAG, MOVE, TEAMS, BOT_NAMES, EMOTES,
 } from '../shared/constants.js';
 import { World, BallSim, wireToWorld } from '../shared/physics.js';
@@ -20,7 +20,7 @@ export class Room {
   constructor(code, opts = {}) {
     this.code = code; this.players = new Map(); this.hostN = 0; this.nextN = 1;
     this.settings = { ...DEFAULT_SETTINGS, ...opts };
-    this.auto = !!opts.auto; this.autoAt = 0;
+    this.auto = !!opts.auto; this.startAt = 0; this.waitEnd = 0; this.loading = new Set(); this.held = false;
     this.phase = PHASE.LOBBY; this.phaseEnd = Infinity; this.round = 0; this.emptySince = now(); this.dead = false;
     this.lastTick = now(); this.rankT = 0; this.gameId = 0;
     this.loadLobby();
@@ -50,8 +50,28 @@ export class Room {
     this.sync();
     this.sendLevel(p);
     this.say(`${p.name} ${returning ? 'is back. They never left, they just needed a minute.' : 'waddled in'}`);
-    if (this.auto) this.autoAt = this.phase === PHASE.LOBBY ? now() + 20 : 0, this.sync();
+    if (this.phase === PHASE.INTRO && !p.spectator && p.alive) this.loading.add(p.n);
+    if (this.waitEnd) this.waitEnd = Math.max(this.waitEnd, now() + 15); // a newcomer gets a fair chance to press the button
+    this.checkReady(); this.sync();
     return p;
+  }
+
+  // ---- everybody ready? ---------------------------------------------------------------------
+  setReady(p, v) { if (this.phase !== PHASE.LOBBY || p.ready === v) return; p.ready = v; this.checkReady(); this.sync(); }
+  /** The show starts when every person here is ready, after a short countdown that stops if anyone changes their mind or walks in. */
+  checkReady() {
+    const on = this.phase === PHASE.LOBBY ? this.online : [], ready = on.filter((p) => p.ready).length;
+    this.startAt = ready && ready === on.length ? this.startAt || now() + READY_TIME : 0;
+    this.waitEnd = this.auto && ready ? this.waitEnd || now() + PUBLIC_WAIT : 0; // public rooms: one stranger who wandered off cannot hold everybody up for ever
+  }
+  /** A round does not count down until everybody can see it. */
+  loaded(p, round) { if (round === this.round && this.loading.delete(p.n) && this.held) this.castGo(); }
+  castGo() { this.cast({ t: 'go', go: this.go, end: this.endAt, wait: this.held ? [...this.loading] : [] }); }
+  moveGo(go) { this.go = this.phaseEnd = go; this.endAt = go + this.level.time; this.castGo(); }
+  waitForLoading(T) {
+    for (const n of this.loading) if (!this.players.get(n)?.ws) this.loading.delete(n);
+    if (T > this.introAt + INTRO_TIME + LOAD_WAIT) this.loading.clear();
+    if (this.held && !this.loading.size) { this.held = false; this.moveGo(T + COUNTDOWN + 0.4); } else if (!this.held && this.loading.size && T > this.go - COUNTDOWN - 0.5) { this.held = true; this.moveGo(this.introAt + INTRO_TIME + LOAD_WAIT + COUNTDOWN + 1); }
   }
   makePlayer(n, name, cos) {
     return { n, name, cos: cleanCos(cos), bot: false, ws: null, ready: false, score: 0, crowns: 0, team: 0, alive: true, finished: false, spectator: false, elim: false, place: 0, s: null, w: { n, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, state: ST.OUT, flags: 0 }, goneAt: 0, blastAt: 0, prog: 0, rate: { n: 0, t: 0 } };
@@ -75,7 +95,7 @@ export class Room {
     if (hard || this.phase === PHASE.LOBBY) this.drop(p.n); else { p.goneAt = now(); this.out(p, 'rage quit'); }
     if (p.n === this.hostN || !this.players.has(this.hostN)) { const h = this.online[0]; this.hostN = h ? h.n : 0; if (h) this.say(`${h.name} now owns the toilet (host)`); }
     if (!this.online.length) this.emptySince = now();
-    this.say(`${p.name} left the building`); this.sync();
+    this.say(`${p.name} left the building`); this.checkReady(); this.sync();
   }
 
   // ---- messaging ----------------------------------------------------------------------------
@@ -84,7 +104,7 @@ export class Room {
   say(m) { this.cast({ t: 'sys', m }); }
   sync() {
     this.cast({
-      t: 'room', code: this.code, host: this.hostN, phase: this.phase, settings: this.settings, round: this.round, rounds: this.settings.rounds, auto: this.autoAt || 0,
+      t: 'room', code: this.code, host: this.hostN, phase: this.phase, settings: this.settings, round: this.round, rounds: this.settings.rounds, startAt: this.startAt, waitEnd: this.waitEnd,
       players: this.list.map((p) => ({ n: p.n, name: p.name, cos: p.cos, bot: p.bot, ready: p.ready, score: p.score, crowns: p.crowns, team: p.team, on: p.bot || !!p.ws, spec: p.spectator, elim: p.elim, fin: p.finished, alive: p.alive })),
     });
   }
@@ -94,7 +114,7 @@ export class Room {
       t: 'level', id: L.id, seed: L.seed, phase: this.phase, go: this.go, end: this.endAt, intro: this.introAt, round: this.round, rounds: this.settings.rounds, spawn: i, team: p.team, play: !p.spectator && !p.elim && p.alive && !p.finished,
       rafts: this.rafts.map((r) => [0, 1, 2, 3].map((s) => r.crew.find((m) => m.seat === s)?.n || 0)), // by seat, 0 = empty
       doors: this.level.doors.map((d, k) => (d.open ? k : -1)).filter((k) => k >= 0), tiles: [...this.tiles.keys()], goals: this.goals,
-      taken: [...this.taken].map(([k, v]) => [k, v]), broke: (this.level.river?.obstacles || []).filter((o) => o.gone !== undefined).map((o) => o.i), bombs: [...this.bombs], fuse: this.fuse, final: this.isFinal, keep: this.keep, teams: this.level.team ? this.list.map((q) => [q.n, q.team]) : null,
+      taken: [...this.taken].map(([k, v]) => [k, v]), broke: (this.level.river?.obstacles || []).filter((o) => o.gone !== undefined).map((o) => o.i), bombs: [...this.bombs], fuse: this.fuse, final: this.isFinal, keep: this.keep, wait: this.held ? [...this.loading] : [], teams: this.level.team ? this.list.map((q) => [q.n, q.team]) : null,
     });
   }
 
@@ -109,7 +129,7 @@ export class Room {
     this.ball = new BallSim(this.world, this.level.ball.r, this.level.ball.home);
     for (const p of [...this.players.values()]) if (!p.bot && !p.ws) this.players.delete(p.n);
     for (const p of this.players.values()) { p.ready = p.bot; p.spectator = p.elim = p.finished = false; p.alive = true; p.team = 0; this.place(p); }
-    if (this.auto) this.autoAt = now() + 25;
+    this.startAt = this.waitEnd = 0; this.loading.clear(); this.held = false;
   }
   /** Put somebody on their spawn point and reset per-round state. */
   place(p, i = Math.floor(Math.random() * 16)) {
@@ -123,7 +143,7 @@ export class Room {
   // ---- show flow ----------------------------------------------------------------------------
   start() {
     if (this.phase !== PHASE.LOBBY || !this.online.length) return;
-    this.autoAt = 0; this.gameId++;
+    this.startAt = this.waitEnd = 0; this.gameId++;
     this.fitBots();
     for (const p of this.players.values()) { p.score = 0; p.elim = false; p.spectator = false; }
     let pool = (this.settings.levels && this.settings.levels.length ? this.settings.levels : LEVEL_IDS).filter((id) => LEVEL_IDS.includes(id));
@@ -140,11 +160,12 @@ export class Room {
   }
 
   nextRound() {
-    const active = this.list.filter((p) => !p.elim && (p.bot || p.ws));
+    const active = this.list.filter((p) => !p.elim && !p.late && (p.bot || p.ws)); for (const p of this.players.values()) p.late = false;
     this.round++;
     const id = this.playlist[this.round - 1];
     this.resetLevel(id, 1 + Math.floor(Math.random() * 1e6));
     this.phase = PHASE.INTRO; this.introAt = now(); this.go = this.introAt + INTRO_TIME + COUNTDOWN; this.endAt = this.go + this.level.time; this.phaseEnd = this.go;
+    this.loading = new Set(active.filter((p) => p.ws).map((p) => p.n)); this.held = false;
     this.isFinal = this.round === this.settings.rounds; this.ranking = false; this.hurried = false;
     if (this.settings.mode === 'knockout') this.keep = this.isFinal ? 1 : Math.max(2, Math.ceil(active.length * (active.length > 8 ? 0.62 : 0.7)));
     for (const p of this.players.values()) { p.spectator = !active.includes(p); p.alive = !p.spectator; p.team = 0; p.roundPts = 0; p.note = ''; p.touches = 0; }
@@ -238,8 +259,8 @@ export class Room {
     if (this.ball) { this.ball.blast(x, y, z); this.ball.last = p.n; }
   }
   tile(i) {
-    if (!this.level.tiles || this.phase !== PHASE.PLAY || this.tiles.has(i) || !this.level.tiles[i]) return;
-    const at = now() + 0.55; this.tiles.set(i, at); this.cast({ t: 'tile', i, at });
+    const q = this.level.tiles?.[i]; if (!q || q.real || this.phase !== PHASE.PLAY || this.tiles.has(i)) return;
+    const at = now() + (this.level.tileDelay ?? 0.55); this.tiles.set(i, at); this.cast({ t: 'tile', i, at });
   }
   door(p, i) {
     const d = this.level.doors[i]; if (!d || d.open) return;
@@ -304,8 +325,10 @@ export class Room {
   }
 
   update(T) {
+    if (this.phase === PHASE.LOBBY && this.startAt && T > this.startAt) return this.start();
+    if (this.phase === PHASE.LOBBY && this.waitEnd && T > this.waitEnd) { for (const p of this.online) p.late = !p.ready; return this.start(); } // the rest watch round one and join in round two
+    if (this.phase === PHASE.INTRO && (this.loading.size || this.held)) this.waitForLoading(T);
     const rt = T - this.go;
-    if (this.phase === PHASE.LOBBY && this.autoAt && T > this.autoAt && this.online.length) return this.start();
     if (this.phase === PHASE.INTRO && T >= this.go) { this.phase = PHASE.PLAY; this.phaseEnd = this.endAt; for (const r of this.rafts) r.frozen = false; this.sync(); this.checkSurvivors(); }
     if (this.phase === PHASE.PLAY && T >= this.endAt) {
       if (this.level.type === 'ball' && this.goals[0] === this.goals[1] && !this.overtime) { this.overtime = true; this.endAt = T + 40; this.cast({ t: 'hurry', end: this.endAt, ot: 1 }); } else this.endRound();

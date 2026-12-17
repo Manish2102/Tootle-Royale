@@ -76,8 +76,13 @@ export class World {
       if (p.gone || p.hit || p.bump) return;
       const l = unrotate(p.wq, x - p.wp[0], 0, z - p.wp[2], tmpA);
       const up = rotate(p.wq, 0, 1, 0, tmpB);
-      if (up[1] < 0.6) return;
       let top;
+      if (p.shape === 'cyl' && Math.abs(up[1]) < 0.2) { // a log on its side
+        const dx = x - p.wp[0], dz = z - p.wp[2], off = Math.abs(dx * up[2] - dz * up[0]);
+        if (Math.abs(dx * up[0] + dz * up[2]) > p.hy || off > p.r * 0.85) return;
+        top = p.wp[1] + Math.sqrt(p.r * p.r - off * off); if (top <= y + 0.6 && top > best && top > y - maxDrop) best = top; return;
+      }
+      if (up[1] < 0.6) return;
       if (p.shape === 'box') {
         if (Math.abs(l[0]) > p.hx || Math.abs(l[2]) > p.hz + 0.01) return;
         top = p.wp[1] + p.hy / up[1] - ((x - p.wp[0]) * up[0] + (z - p.wp[2]) * up[2]) / up[1];
@@ -179,7 +184,7 @@ export class PlayerSim {
     const dx = this.x - bx, dy = this.y - by, dz = this.z - bz, d = Math.hypot(dx, dy, dz);
     if (d > radius) return false;
     const k = 1 - 0.55 * (d / radius), h = Math.hypot(dx, dz) || 1;
-    this.knock(d < 0.1 ? Math.sin(this.n) : dx / h, 0.5, d < 0.1 ? Math.cos(this.n) : dz / h, power * k, 'blast');
+    this.knock(d < 0.1 ? Math.sin(this.n) : dx / h, 0.5, d < 0.1 ? Math.cos(this.n) : dz / h, power * k * (this.level.blastMul ?? 1), 'blast');
     this.stink = Math.min(1, this.stink + 0.8);
     return true;
   }

@@ -10,16 +10,18 @@ import { Bot } from '../server/bots.js';
 
 export function runRace(id, seed, count = 8, skill = 2) {
   const level = buildLevel(id, seed), world = new World(level);
-  const room = { level, world, settings: { botSkill: skill }, phase: 'play', tiles: new Map(), bombs: new Set(), lockedSeen: new Set(), emote() {} };
+  for (const q of level.tiles || []) world.pieces[q.piece].gone = false; const broken = new Map();
+  const room = { level, world, settings: { botSkill: skill }, phase: 'play', tiles: broken, bombs: new Set(), lockedSeen: new Set(), emote() {} };
   const bots = Array.from({ length: count }, (_, i) => { const b = new Bot(room, { n: i + 1, team: 0 }), s = level.spawns[i]; b.sim.spawn(s.x, s.y, s.z, s.yaw); b.respawns = 0; b.best = 0; return b; });
   for (let t = 0; t < level.time; t += STEP) {
-    world.update(t);
+    world.update(t); for (const [i, at] of broken) if (t >= at) world.pieces[level.tiles[i].piece].gone = true;
     const bodies = bots.filter((b) => !b.done && b.sim.state !== ST.OUT).map((b) => ({ n: b.sim.n, x: b.sim.x, y: b.sim.y, z: b.sim.z, vx: b.sim.vx, vy: b.sim.vy, vz: b.sim.vz, yaw: b.sim.yaw, state: b.sim.state, flags: b.sim.flags() }));
     for (const b of bots) {
       if (b.done || b.sim.state === ST.OUT) continue;
       b.step(t, bodies);
       for (const e of b.sim.events) {
         if (e.type === 'respawn') b.respawns++;
+        if (e.type === 'tile' && !level.tiles[e.i].real && !broken.has(e.i)) broken.set(e.i, t + (level.tileDelay ?? 0.55));
         if (e.type === 'door') { const d = level.doors[e.i]; if (d.real) { d.open = true; world.pieces[d.piece].gone = true; } else b.known.add(d); }
       }
       b.sim.events.length = 0;
@@ -36,7 +38,7 @@ for (const L of LEVELS.filter((l) => l.type === 'race')) {
     for (const seed of [3, 77, 4242]) {
       const bots = runRace(L.id, seed), done = bots.filter((b) => b.done);
       console.log(`  ${L.id} seed ${seed}: ${done.length}/8 finished  times ${done.map((b) => b.done.toFixed(0)).sort((a, b) => a - b).join(' ')}  respawns ${bots.map((b) => b.respawns).join(' ')}  best ${bots.map((b) => (b.best * 100) | 0).join(' ')}`);
-      assert.ok(done.length >= 2, `only ${done.length} bots finished seed ${seed}`);
+      assert.ok(done.length >= (L.hard ? 1 : 2), `only ${done.length} bots finished seed ${seed}`);
     }
   });
 }

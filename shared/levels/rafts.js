@@ -10,7 +10,7 @@ const TIP = { tip: 'Move keys paddle. Space farts you that way: tap for a POP, h
  * An empty river plus the parts to fill it with.
  * shape: { len, half, bend: [[metres, wavelength], …], flow, slope, falls: [[z, height], …] }
  */
-function course(meta, seed, shape) {
+export function course(meta, seed, shape) {
   const b = new LevelBuilder({ type: 'raft', team: true, killY: -90, time: 150, ...meta }, seed), R = b.R, { len, falls = [] } = shape, ph = [R() * 6, R() * 6];
   const rv = b.L.river = {
     len, finish: len - 24, obstacles: [], whirls: [], boosts: [], ramps: [], jets: [], gas: [], fans: [], falls, drops: falls.map((f) => f[0]), ...shape.extra,
@@ -28,7 +28,7 @@ function course(meta, seed, shape) {
     b, rv, R, C, H, side, add,
     rock: (x, z, r, kind = 'rock', o = {}) => add({ shape: 'circle', kind, x, z, r, ...o }),
     /** Something round that drifts from side to side. */
-    drift: (kind, z, r, amp, per, o = {}) => { const c = C(z), q = R(); return add({ shape: 'circle', kind, x: c, z, r, at: (t, p) => { const a = (t / per + q) * TAU; p.x = c + Math.sin(a) * amp; p.z = z + Math.cos(a) * (o.bob ?? 1.5); p.rot = o.spin ? a * o.spin : Math.sin(a) * 0.5; }, ...o }); },
+    drift: (kind, z, r, amp, per, o = {}) => { const c = o.base ?? C(z), q = R(); return add({ shape: 'circle', kind, x: c, z, r, at: (t, p) => { const a = (t / per + q) * TAU; p.x = c + Math.sin(a) * amp; p.z = z + Math.cos(a) * (o.bob ?? 1.5); p.rot = o.spin ? a * o.spin : Math.sin(a) * 0.5; }, ...o }); },
     log: (z, amp, per, o = {}) => { const c = C(z), q = R(); return add({ shape: 'box', kind: 'log', x: c, z, hx: 3.2, hz: 0.75, reach: 3.2, bounce: 0.6, top: 1.1, at: (t, p) => { p.x = c + Math.sin((t / per + q) * TAU) * amp; p.z = z; p.rot = 0; }, ...o }); },
     spinner: (z, L, w, o = {}) => { const c = C(z), q = R() * 6; return add({ shape: 'box', kind: 'spinner', x: c, z, hx: L, hz: 0.6, reach: L, bounce: 0.9, at: (t, p) => { p.x = c; p.z = z; p.rot = (q + t * w) % TAU; }, ...o }); },
     ramp: (x, z, hw = 3) => { const r = { x, z, hw }; rv.ramps.push(r); return r; },

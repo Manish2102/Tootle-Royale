@@ -10,6 +10,9 @@ export const CODE_LEN = 4;
 export const COUNTDOWN = 3.6;        // seconds of 3-2-1 before control is given
 
 export const PHASE = { LOBBY: 'lobby', INTRO: 'intro', PLAY: 'play', OUTRO: 'outro', RESULTS: 'results', PODIUM: 'podium' };
+export const READY_TIME = 5;         // countdown once everybody in the lobby is ready
+export const PUBLIC_WAIT = 45;       // strangers only: how long one person who is not ready can hold up a public room
+export const LOAD_WAIT = 12;         // how long a round waits for somebody whose level is still loading
 export const INTRO_TIME = 6.5;
 export const OUTRO_TIME = 3.2;
 export const RESULTS_TIME = 7;

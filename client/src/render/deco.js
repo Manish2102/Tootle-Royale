@@ -19,7 +19,7 @@ export function fuse(parts) {
   const out = parts.map(([g, color, t = {}]) => {
     let q = g.index ? g.toNonIndexed() : g.clone();
     for (const k of Object.keys(q.attributes)) if (k !== 'position' && k !== 'normal') q.deleteAttribute(k);
-    E.set(...(t.r || [0, 0, 0])); Q.setFromEuler(E); V.set(...(t.p || [0, 0, 0])); S.set(...(Array.isArray(t.s) ? t.s : [t.s || 1, t.s || 1, t.s || 1]));
+    const r = t.r || [0, 0, 0]; E.set(r[0], r[1], r[2], r[3] || 'XYZ'); Q.setFromEuler(E); V.set(...(t.p || [0, 0, 0])); S.set(...(Array.isArray(t.s) ? t.s : [t.s || 1, t.s || 1, t.s || 1]));
     q.applyMatrix4(M.compose(V, Q, S));
     const c = new THREE.Color(color), n = q.attributes.position.count, a = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) { a[i * 3] = c.r; a[i * 3 + 1] = c.g; a[i * 3 + 2] = c.b; }

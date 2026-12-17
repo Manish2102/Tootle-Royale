@@ -4,7 +4,8 @@ import { STEP, INTERP_DELAY, ST, ACT, FLAG, TEAMS, EMOTES, MOVE, COUNTDOWN } fro
 import { World, PlayerSim, wireToWorld, sphereHit } from '@shared/physics.js';
 import { buildLevel } from '@shared/levels/index.js';
 import { progressOf } from '@shared/levels/builder.js';
-import { SEATS, RAFT, jetState, fanPower } from '@shared/raft.js';
+import { SEATS, RAFT, jetState, fanPower, boltState, whirlX } from '@shared/raft.js';
+import { burp, burpWarn } from '@shared/levels/hardrafts.js';
 import { angDiff, lerpAngle, clamp } from '@shared/math.js';
 import { LevelView } from './render/levelview.js';
 import { Character } from './render/character.js';
@@ -36,7 +37,7 @@ export class Game {
 
   // ---- level lifecycle ----------------------------------------------------------------------
   load(m) {
-    this.unload(); this.mode = 'game'; this.msg = m; this.go = m.go; this.end = m.end; this.introAt = m.intro; this.phase = m.phase;
+    this.unload(); this.mode = 'game'; this.msg = m; this.introEnd = m.go - COUNTDOWN; this.frames = 0; this.go = m.go; this.end = m.end; this.introAt = m.intro; this.phase = m.phase;
     this.level = buildLevel(m.id, m.seed); this.engine.setTheme(this.level.theme); this.world = new World(this.level); this.view = new LevelView(this.engine, this.level);
     for (const i of m.doors) { this.level.doors[i].open = true; this.world.pieces[this.level.doors[i].piece].gone = true; this.view.breakDoor(i); }
     for (const i of m.tiles) { this.tiles.set(i, 0); this.view.crumble(i, this.net.now() - 2); } for (const [i, u] of m.taken) this.view.take(i, u);
@@ -50,8 +51,12 @@ export class Game {
     this.net.snaps.length = 0; this.input.clearEdges(); this.snapCam = true; this.camUp = 0;
     const song = this.level.type === 'lobby' ? 'lobby' : m.final ? 'final' : this.level.type === 'raft' ? 'river' : this.level.type === 'race' ? 'race' : 'arena'; sound.music(song); sound.warm([...this.players.values()].map((p) => p.cos.sound || 'classic'));
   }
+  /** The server moved the start because somebody was still loading. */
+  setGo(go, end) { this.go = go; this.end = end; if (this.pilot) this.pilot.go = go; this.simT = this.net.now() - go; }
+  /** Tell the server we can see the level, after a couple of real frames so the slow first one is behind us. */
+  tellLoaded() { if (this.told !== this.msg) { this.told = this.msg; this.net.send({ t: 'loaded', round: this.msg.round }); } }
   unload() {
-    for (const c of this.chars.values()) { c.ch.dispose(); c.blob?.removeFromParent(); } this.chars.clear(); this.view?.dispose(); this.view = null; this.sim = null; this.tiles.clear(); this.fx.clear(); sound.stopAll();
+    for (const c of this.chars.values()) { c.ch.dispose(); c.blob?.removeFromParent(); } this.chars.clear(); this.view?.dispose(); this.view = null; this.sim = null; this.tiles.clear(); this.fx.clear(); sound.stopAll(); this.engine.renderer.toneMappingExposure = 0.92; this.flash = 0; this.rumbled = this.burped = false; this.warned = null; this.litT = 0;
     for (const r of this.rafts) r.g.removeFromParent(); this.rafts = []; this.pilot = null; this.arrow?.removeFromParent(); this.arrow = null; this.ballMesh?.removeFromParent(); this.ballMesh = null; this.podiumG?.removeFromParent(); this.podiumG = null; this.podiumChars?.forEach((c) => c.dispose()); this.podiumChars = null; this.menuChar?.dispose(); this.menuChar = null;
   }
   menu() {
@@ -102,7 +107,7 @@ export class Game {
   }
 
   frameGame(dt, time) {
-    const now = this.net.now(), t = now - this.go, L = this.level, E = this.engine, cam = E.camera;
+    const now = this.net.now(), t = now - this.go, L = this.level, E = this.engine, cam = E.camera; if (++this.frames === 3 && this.phase === 'intro') this.tellLoaded();
     for (const [i, at] of this.tiles) if (now >= at) this.world.pieces[L.tiles[i].piece].gone = true;
     if (t - this.simT > (document.hidden ? 2.2 : 0.5) || t < this.simT - 0.5) this.simT = t;
     this.countdown(t); this.interpolate(now, time, dt);
@@ -133,6 +138,7 @@ export class Game {
     if (L.slimeRise && t > 0 && Math.random() < dt * 14) this.fx.puff(this.camAt.x + R(-14, 14), this.view.liquidY + 0.3, this.camAt.z + R(-14, 14), 0, R(1, 3), 0, '#b8f23a', R(0.4, 1), 1.2, 0.6);
     if (L.geysers) for (const g of L.geysers) { const u = ((t / g.per + g.ph) % 1 + 1) % 1; if (t > 4 && t < g.gone && u > 0.66 && u < 0.97) { if (u < 0.8 ? Math.random() < dt * 22 : Math.random() < dt * 70) this.fx.puff(g.x + R(-0.6, 0.6), 0.2, g.z + R(-0.6, 0.6), R(-1, 1), u < 0.8 ? R(1, 3) : R(9, 17), R(-1, 1), '#d7f2ff', R(0.4, 1), 0.8, 0.75); } }
     if (this.view.river && this.phase !== 'results') this.riverFx(this.simT, dt, time);
+    if (L.tileBox || L.walls) this.hints(time);
     this.markers(t); this.hudT -= dt; if (this.hudT <= 0) { this.hudT = 0.1; this.hud(now, t); }
   }
   copyPrev() { const s = this.sim; this.prev.x = s.x; this.prev.y = s.y; this.prev.z = s.z; this.prev.yaw = s.yaw; }
@@ -211,7 +217,19 @@ export class Game {
       const z = this.view.river.waveZ, w = R0.half(z) + 1, r = this.rafts[Math.max(0, this.myRaft)]; if (z > at.z - 60) for (let i = 0; i < 4; i++) if (some(34)) { const u = R(-1, 1); F.puff(R0.center(z) + u * w, R0.y(z) + R(3.6, 5.6), z + 1.6 + u * u * 4, R(-1, 1), R(0, 3), R(3, 8), '#ffffff', R(0.7, 1.7), 0.8, 0.9); if (Math.random() < 0.5) F.puff(R0.center(z) + u * w, R0.y(z) + 0.3, z + 3 + u * u * 4, R(-1, 1), R(1, 3), R(3, 7), '#e8f8ff', R(0.8, 1.6), 0.7, 0.8); }
       const gap = r.z - z; if (gap < 34 && !this.raftPlace && this.phase === 'play') { this.shake = Math.max(this.shake, me.set.shake ? clamp((30 - gap) / 30, 0, 1) * 0.28 : 0); if (time > (this.roarT || 0)) { this.roarT = time + 1.1; sound.fx('rumble', { x: r.x, y: at.y, z }, clamp(1.3 - gap / 34, 0.2, 1)); } }
     }
-    const air = this.view.river.look.air; if (air && some(air === 'snow' ? 60 : air === 'ember' ? 26 : 16)) { const x = at.x + R(-26, 26), y = at.y + R(1, 14), z = at.z + R(-12, 46); if (air === 'snow') F.bit(x, y + 5, z, R(-2, 2), R(-3, -1.5), R(-2, 1), '#ffffff', R(0.08, 0.18), 5, 0, 0.1); else if (air === 'ember') F.bit(x, y - 4, z, R(-1, 1), R(1, 4), R(-1, 1), Math.random() < 0.6 ? '#ff8a1f' : '#ffd23f', R(0.07, 0.17), 3, 0.6, 0.2); else F.bit(x, y - 2, z, R(-0.8, 0.8), R(-0.2, 0.7), R(-0.8, 0.8), '#f4ff7a', R(0.08, 0.15), 3, 0, 0.3); }
+    if (R0.surge && t > 0) {
+      const w = burpWarn(t), k = burp(t), r = this.rafts[Math.max(0, this.myRaft)], live = this.phase === 'play' && !this.raftPlace; if (w > 0 && !this.rumbled) { this.rumbled = true; sound.fx('rumble', null, 0.9); if (live && !this.burped) this.ui.toast('That rumble means a burp is coming. Hold your gas!'); } if (w > 0 && me.set.shake && live) this.shake = Math.max(this.shake, w * 0.16);
+      if (k > 0 && this.rumbled) { this.rumbled = false; this.burped = true; sound.fx('burp', null); if (live) { this.ui.pow(line('burp')); this.kick(0.5); } }
+      if (k > 0 && r) for (let i = 0; i < 2; i++) if (some(40 * k)) F.puff(r.x + R(-9, 9), R0.y(r.z) + R(0.5, 5), r.z + R(6, 26), R(-1, 1), R(0, 1.5), R(-26, -14), Math.random() < 0.5 ? '#c6de4a' : '#e8f09a', R(0.9, 2.2), 0.9, 0.55);
+    }
+    if (R0.bolts) {
+      this.flash = Math.max(0, (this.flash || 0) - dt * 3.2);
+      for (const b of R0.bolts) { const s = boltState(b, t); if (s.k === 2 && b.hit !== s.n && near(b.z, 120)) { b.hit = s.n; const d = Math.max(0, b.z - at.z), k = clamp(1.1 - d / 130, 0.15, 1); this.flash = Math.max(this.flash, k * 0.55); sound.fx('thunder', null, k * 0.8); if (d < 50) for (let i = 0; i < 10; i++) F.splash(b.x(i % b.rows, i % b.lanes), R0.y(b.z), b.z + (i % b.rows) * b.gap, '#dff2ff'); } }
+      this.engine.renderer.toneMappingExposure = 0.92 + this.flash * 0.7;
+    }
+    for (const h of R0.whirls) if (h.lift && near(h.z, 90) && some(40)) { const x = whirlX(h, t), a = R(0, 6.28); F.puff(x + Math.cos(a) * 3, R0.y(h.z) + 0.3, h.z + Math.sin(a) * 3, -Math.sin(a) * 8, R(2, 7), Math.cos(a) * 8, '#e6f5ff', R(0.6, 1.4), 0.8, 0.7); }
+    const air = this.view.river.look.air; if (air === 'rain') { if (some(40)) { const x = at.x + R(-12, 12), z = at.z + R(-4, 30); F.puff(x, R0.y(z) + 0.4, z, 0, R(0.5, 1.5), 0, '#dceefc', R(0.2, 0.4), 0.35, 0.6); } return; } if (air === 'bubble') { if (some(14)) F.bit(at.x + R(-14, 14), at.y - 1, at.z + R(-6, 40), R(-0.5, 0.5), R(1, 3), R(-0.5, 0.5), '#fff3b0', R(0.1, 0.24), 2.4, 0.6, 0.3); return; }
+    if (air && some(air === 'snow' ? 60 : air === 'ember' ? 26 : 16)) { const x = at.x + R(-26, 26), y = at.y + R(1, 14), z = at.z + R(-12, 46); if (air === 'snow') F.bit(x, y + 5, z, R(-2, 2), R(-3, -1.5), R(-2, 1), '#ffffff', R(0.08, 0.18), 5, 0, 0.1); else if (air === 'ember') F.bit(x, y - 4, z, R(-1, 1), R(1, 4), R(-1, 1), Math.random() < 0.6 ? '#ff8a1f' : '#ffd23f', R(0.07, 0.17), 3, 0.6, 0.2); else F.bit(x, y - 2, z, R(-0.8, 0.8), R(-0.2, 0.7), R(-0.8, 0.8), '#f4ff7a', R(0.08, 0.15), 3, 0, 0.3); }
   }
   drawBall(dt) { const m = this.ballMesh; if (!m) return; const b = this.ball; m.position.set(b.x, b.y, b.z); const s = Math.hypot(b.vx, b.vz); if (s > 0.1) m.rotateOnWorldAxis(V.set(b.vz / s, 0, -b.vx / s), s * dt / this.level.ball.r); m.visible = this.phase !== 'results'; }
   hitBall() { if (!this.ballMesh) return; const s = this.sim, b = this.ball, r = this.level.ball.r + 0.5, dx = s.x - b.x, dy = s.y + 0.9 - b.y, dz = s.z - b.z, d = Math.hypot(dx, dy, dz); if (d < r && d > 0.01) { const k = (r - d) * 0.5; s.x += dx / d * k; s.z += dz / d * k; if (!this.kickT || this.net.now() - this.kickT > 0.35) { const v = Math.hypot(s.vx, s.vz); if (v > 3) { this.kickT = this.net.now(); sound.fx('kick', b); } } } }
@@ -231,7 +249,7 @@ export class Game {
       case 'out': this.net.sendState(s.toWire()); break;
       case 'checkpoint': sound.fx('check', P); this.ui.toast('Checkpoint! Progress un-flushed.'); this.fx.confetti(s.x, s.y + 1, s.z, 24, 2); break;
       case 'door': this.hitDoor(e.i, s); break;
-      case 'tile': if (!this.tiles.has(e.i)) { const at = this.net.now() + 0.55; this.tiles.set(e.i, at); this.view.crumble(e.i, at); this.net.send({ t: 'tile', i: e.i }); const q = this.level.tiles[e.i]; this.fx.crumbs(q.x, q.y, q.z, '#d98b4a', 5); sound.fx('crumble', P); } break;
+      case 'tile': if (this.level.tiles[e.i].real) { if (this.view.light(e.i, this.engine.time.value)) sound.fx('ding', P); } else if (!this.tiles.has(e.i)) { const cheese = this.level.tileBox, at = this.net.now() + (this.level.tileDelay ?? 0.55); if (cheese) this.ui.pow(line('hollow')); this.tiles.set(e.i, at); this.view.crumble(e.i, at); this.net.send({ t: 'tile', i: e.i }); const q = this.level.tiles[e.i]; this.fx.crumbs(q.x, q.y, q.z, '#d98b4a', 5); sound.fx('crumble', P); } break;
       case 'corked': sound.fx('cork', P); sound.fx('inflate', P); break;
     }
     s.events.length = 0;
@@ -294,13 +312,16 @@ export class Game {
   onGoal(m) { this.goals = m.goals; this.view.hype(); const b = this.ball; this.fx.confetti(b.x, 3, b.z, 130, 6); sound.fx('goal'); this.kick(0.5); this.ui.banner('GOOOAL!', line(m.own ? 'own' : 'goal', this.name(m.n)), 2200, m.team === this.team ? 'good' : 'bad'); this.ui.score(this.goals, this.team); }
   onRaft(m) {
     const r = this.rafts[m.r]; if (!r) return; const p = { x: r.x, y: r.g.position.y + 1, z: r.z }, mine = m.r === this.myRaft;
-    if (m.e === 'sync') { sound.fx('sync', p); this.fx.confetti(p.x, p.y, p.z, 40, 2); if (mine) { this.ui.pow(line('sync')); this.kick(0.4); } } if (m.e === 'boost') { sound.fx('boost', p); if (mine) this.fov = 76; } if (m.e === 'crash') { sound.fx('crash', p); this.fx.splash(p.x, p.y - 1, p.z, '#ffffff'); if (m.kind === 'duck') sound.fart('duck', p); if (mine) this.kick(clamp(m.v * 0.06, 0.2, 0.9)); for (const n of r.crew) this.chars.get(n)?.ch.squash(2.5); }
-    const R0 = this.level.river, wet = R0.look === 'volcano' ? '#ff8a2a' : '#ffffff', all = (f) => { for (const n of r.crew) { const c = this.chars.get(n); if (c) f(c); } };
+    if (m.e === 'sync') { sound.fx('sync', p); this.fx.confetti(p.x, p.y, p.z, 40, 2); if (mine) { this.ui.pow(line('sync')); this.kick(0.4); } } if (m.e === 'boost') { sound.fx('boost', p); if (mine) this.fov = 76; } if (m.e === 'crash') { sound.fx('crash', p); this.fx.splash(p.x, p.y - 1, p.z, '#ffffff'); if (m.kind === 'duck') sound.fart('duck', p); if (m.kind === 'muscle' || m.kind === 'broccoli') sound.fx('squelch', p); if (m.kind === 'steel') sound.fx('goal', p); if (mine) this.kick(clamp(m.v * 0.06, 0.2, 0.9)); for (const n of r.crew) this.chars.get(n)?.ch.squash(2.5); }
+    const R0 = this.level.river, wet = { volcano: '#ff8a2a', guts: '#dbe86a', pinball: '#7af0ff' }[R0.look] || '#ffffff', all = (f) => { for (const n of r.crew) { const c = this.chars.get(n); if (c) f(c); } };
     if (m.e === 'launch') { sound.fx('launch', p); all((c) => { c.ch.squash(-3); if (Math.random() < 0.5) sound.voice('yay', c.b, R(0.9, 1.5)); }); this.fx.splash(p.x, p.y - 1, p.z, wet); if (mine) { this.kick(0.3); this.fov += 6; if (m.v > 1) this.ui.pow(line('jet')); } }
     if (m.e === 'land' && m.v > 4) { const k = clamp(m.v / 16, 0.3, 1.2); sound.fx('splash', p); for (let i = 0; i < 1 + k * 2; i++) this.fx.splash(p.x + R(-1.5, 1.5), p.y - 1, p.z + R(-1.5, 1.5), wet); all((c) => c.ch.squash(2 + k * 2.5)); if (mine) { this.kick(k * 0.8); if (m.v > 13) this.ui.pow(line('land')); } }
     if (m.e === 'boom') { const g = R0.gas[m.i]; this.fx.blast(g.x, p.y, g.z, '#a8f03a'); this.fx.blast(p.x, p.y, p.z, '#ffd23f'); sound.fx('boom', p); all((c) => { c.ch.squash(-3.5); c.ch.toot(2); }); if (mine) { this.kick(0.9); this.fov += 9; this.ui.pow(line('boom')); } }
     if (m.e === 'chomp') { sound.fx('chomp', p); this.fx.stars(p.x, p.y, p.z, 12); if (mine) { this.kick(0.6); this.ui.pow(line('chomp')); } }
     if (m.e === 'smash') { const o = R0.obstacles[m.i]; o.gone = Math.min(o.gone ?? 1e9, m.at); o.sure = true; if (mine) { this.kick(0.45); if (Math.random() < 0.4) this.ui.pow(line('smash')); } }
+    if (m.e === 'bump') { sound.fx('pinball', p); this.view.river.flash(m.i); this.fx.stars(p.x, p.y, p.z, 9); all((c) => c.ch.squash(-2.2)); if (mine) { this.kick(0.35); if (Math.random() < 0.45) this.ui.pow(line('bump')); } }
+    if (m.e === 'zap') { sound.fx('zap', p); for (let i = 0; i < 16; i++) this.fx.bit(p.x + R(-1.5, 1.5), p.y, p.z + R(-1.5, 1.5), R(-9, 9), R(3, 12), R(-9, 9), i % 2 ? '#bfe9ff' : '#fff27a', R(0.1, 0.22), 0.7); all((c) => { c.ch.squash(-3.5); sound.voice('waah', c.b, R(1.1, 1.7)); }); if (mine) { this.kick(0.9); this.ui.pow(line('zap')); } }
+    if (m.e === 'spout') { sound.fx('launch', p); sound.fx('gust', p); this.fx.splash(p.x, p.y, p.z, '#cfeaff'); all((c) => { c.ch.squash(-3); sound.voice('yay', c.b, R(0.9, 1.5)); }); if (mine) { this.kick(0.5); this.ui.pow(line('spout')); } }
     if (m.e === 'flush') { sound.fx('flush', p); this.fx.splash(p.x, p.y, p.z, '#ffffff'); this.fx.splash(p.x + 1, p.y, p.z, '#6fd3ff'); all((c) => { sound.voice('waah', c.b, R(0.8, 1.4)); c.ch.squash(-3); }); if (mine) { this.kick(1); this.ui.banner('FLUSHED!', line('flushed'), 1500, 'bad'); } }
   }
   onRaftDone(m) { const r = this.rafts[m.r], mine = m.r === this.myRaft; if (mine && this.pilot) this.pilot.done = true; this.fx.confetti(r.x, r.g.position.y + 2, r.z, 120, 5); for (const n of r.crew) this.chars.get(n)?.ch.emote('win', 4); this.ui.feed(`${TEAMS[m.r].name} finished #${m.place} in ${m.time.toFixed(1)}s`, mine); if (mine) { this.raftPlace = m.place; sound.fx('win'); this.ui.banner(m.place === 1 ? 'FIRST RAFT HOME!' : `RAFT #${m.place}`, `${m.time.toFixed(1)}s of pure flatulence`, 2800, 'good'); } }
@@ -332,7 +353,7 @@ export class Game {
   specNext(d) { const l = this.specList(); if (!l.length) return; const i = l.indexOf(this.spec); this.spec = l[(i + d + l.length) % l.length]; this.ui.spectate(this.name(this.spec)); this.snapCam = false; }
   camera(dt, now, t, time) {
     const I = this.input, cam = this.engine.camera, L = this.level; this.camYaw -= I.lookX; this.camPitch = clamp(this.camPitch + I.lookY, -0.5, 1.35); I.lookX = I.lookY = 0; if (I.zoom) { this.camDist = clamp(this.camDist + I.zoom * 0.9, 4.5, L.type === 'raft' ? 26 : 15); I.zoom = 0; }
-    if (this.intro && this.racing) return this.flyover(clamp((now - this.introAt) / (this.go - COUNTDOWN - this.introAt), 0, 1), dt);
+    if (this.intro && this.racing) return this.flyover(clamp((now - this.introAt) / (this.introEnd - this.introAt), 0, 1), dt);
     let tgt = null, vx = 0, vz = 0, turbo = false, lift = 1.55;
     if (L.type === 'raft') { const r = this.rafts[this.myRaft >= 0 ? this.myRaft : 0]; if (r) { tgt = { x: r.x, y: L.river.y(r.z) + 0.12 + r.h * 0.6, z: r.z }; vx = r.vx; vz = r.vz; lift = 1.2;
       // sit behind the raft looking down the river; the mouse can peek around but it always springs back, so "forward" never gets lost
@@ -382,6 +403,12 @@ export class Game {
 
   // ---- HUD ----------------------------------------------------------------------------------
   /** On-screen arrows for things worth finding: the ball, the goal to attack, the nearest bomb. */
+  /** Everybody can see which slice of cheese is holding somebody up, and hear about walls sneaking up behind. */
+  hints(time) {
+    const V0 = this.view, L = this.level; if (L.walls) { const w = V0.behind; if (w && w !== this.warned && this.phase === 'play') { this.warned = w; sound.fx('gust', null); if (this.sim && !this.done) this.ui.pow(line('behind')); } return; }
+    if (time < (this.litT || 0)) return; this.litT = time + 0.12;
+    for (const [n, c] of this.chars) { if (n === this.n || !c.ch.root.visible || c.b.y > 0.4 || c.b.y < -0.4) continue; const i = L.tiles.findIndex((q) => q.real && Math.abs(q.x - c.b.x) < 1.5 && Math.abs(q.z - c.b.z) < 1.5); if (i >= 0) V0.light(i, time); }
+  }
   markers(t) {
     const L = this.level, out = []; if (t > -2 && this.phase !== 'results' && this.phase !== 'outro' && !this.intro) {
       if (L.type === 'ball') { out.push(['⚽', this.ball.x, this.ball.y + 2.6, this.ball.z, false]); if (this.team !== undefined) out.push(['🥅', 0, 7.4, (this.team === 0 ? 1 : -1) * L.ball.goalZ, true]); }

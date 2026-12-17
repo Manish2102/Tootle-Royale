@@ -15,6 +15,7 @@ export const RAFT = {
   ramp: 10, rampLen: 5, rampTop: 1.5, jet: 12,
   boom: 7, boomUp: 9.5, boomCd: 6, // lighting a swamp gas cloud: shove, lift, and how long the cloud needs to refill
   smash: 9, smashToot: 4.5,       // how fast to hit an ice block to go through it, drifting and tooting
+  zap: 30, zapUp: 6,              // struck by lightning: gas lost, and how high it makes you jump
 };
 const fract = (v) => v - Math.floor(v);
 /** Is this lava jet erupting? 0 = quiet, 0..1 = bubbling up (the warning), 2 = erupting. */
@@ -22,6 +23,12 @@ export function jetState(j, t) { const u = fract(t / j.per + j.ph); return u > 0
 /** How hard a fan blows right now, 0..1. */
 export function fanPower(f, t) { const s = Math.sin((t / f.per + f.ph) * Math.PI * 2) * 2.2 + 0.7; return clamp(s, 0, 1); }
 export function windAt(R, t, z) { let w = 0; for (const f of R.fans || []) { const d = Math.abs(z - f.z) / (f.len / 2); if (d < 1) w += f.s * f.pow * fanPower(f, t) * Math.min(1, (1 - d) * 3); } return w; }
+/** Lightning field: rows of lanes that all strike together, except for one safe lane per row that moves every time. k: 0 quiet, 0..1 warning, 2 striking. */
+export function boltState(b, t) { const v = t / b.per + b.ph, n = Math.floor(v), u = v - n; return { n, k: t < 0.5 || u < 0.34 || u > 0.79 ? 0 : u < 0.7 ? (u - 0.34) / 0.36 : 2 }; }
+/** Which lane of row r is dry on strike n. Neighbouring rows are never more than one lane apart, so there is always a way through. */
+export function boltSafe(b, n, r) { let l = Math.floor(Math.abs(Math.sin(n * 91.7 + b.seed) * 4375.5) % b.lanes); for (let i = 1; i <= r; i++) l = Math.min(b.lanes - 1, Math.max(0, l + Math.floor(Math.abs(Math.sin(n * 17.3 + i * 57.1 + b.seed) * 9137.7) % 3) - 1)); return l; }
+/** Whirlpools can wander (waterspouts do). */
+export function whirlX(h, t) { return h.amp ? h.x + Math.sin((t / h.per + h.ph) * Math.PI * 2) * h.amp : h.x; }
 export const SEATS = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
 const CORNERS = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => [a * (RAFT.half - RAFT.cornerR), b * (RAFT.half - RAFT.cornerR)]);
 
@@ -74,7 +81,7 @@ export class RaftSim {
     const kf = nf ? RAFT.thrust * Math.sqrt(nf / count) / nf * (this.sync > 0 ? RAFT.syncGain : 1) * (this.mega > 0 ? 1.25 : 1) : 0, kp = np && !air ? RAFT.paddle * Math.sqrt(np / count) / np : 0;
     this.vx += (fx * kf + px * kp) * dt; this.vz += (fz * kf + pz * kp) * dt;
     // current, with separate drag along and across the stream
-    const flow = this.frozen ? 0 : R.flow(this.z), dc = R.center(this.z + 0.5) - R.center(this.z - 0.5), dl = Math.hypot(dc, 1), tx = dc / dl, tz = 1 / dl;
+    const flow = this.frozen ? 0 : R.flow(this.z) + (R.surge ? R.surge(t) : 0), dc = R.center(this.z + 0.5) - R.center(this.z - 0.5), dl = Math.hypot(dc, 1), tx = dc / dl, tz = 1 / dl;
     const ux = this.vx - tx * flow, uz = this.vz - tz * flow, wet = air ? 0.12 : 1, along = (ux * tx + uz * tz) * (this.frozen ? 4 : RAFT.dragFwd * (R.slip ? R.slip[0] : 1)) * wet * dt, side = (ux * tz - uz * tx) * (this.frozen ? 4 : RAFT.dragSide * (R.slip ? R.slip[1] : 1)) * wet * dt;
     this.vx -= tx * along + tz * side; this.vz -= tz * along - tx * side;
     // the nose follows the direction of travel, unless something has just sent it spinning
@@ -85,10 +92,11 @@ export class RaftSim {
     if (live) this.hazards(dt, t, nf, fx, fz);
     this.whirling = 0;
     if (!air) for (const h of R.whirls) {
-      const dx = h.x - this.x, dz = h.z - this.z, d = Math.hypot(dx, dz);
+      const dx = whirlX(h, t) - this.x, dz = h.z - this.z, d = Math.hypot(dx, dz);
       if (d < h.r && d > 0.1) {
         const k = 1 - d / h.r; this.whirling = k;
         this.vx += (dx / d * 9 + dz / d * 13) * k * dt; this.vz += (dz / d * 5 - dx / d * 13) * k * dt; this.w += 11 * k * dt; this.dizzy = Math.max(this.dizzy, 0.5);
+        if (h.lift && live && k > 0.35 && this.once('spout' + h.z, t, 2.5)) { this.vy = Math.max(this.vy, h.lift); this.vz += 4; this.events.push({ type: 'spout' }); } // straight up, and out the far side
       }
     }
     if (!air) for (const b of R.boosts) if (this.boost <= 0.2 && Math.abs(this.x - b.x) < 2.6 && Math.abs(this.z - b.z) < 2.2) { this.boost = 1.1; this.events.push({ type: 'boost' }); }
@@ -125,6 +133,9 @@ export class RaftSim {
         if (o.smash && -(this.vx * nx + this.vz * nz) > (nf ? RAFT.smashToot : RAFT.smash)) { o.gone = t; this.vx *= 0.8; this.vz *= 0.8; this.events.push({ type: 'smash', i: o.i, v: 8 }); continue; }
         if (o.kind === 'croc' && live && this.once('croc' + o.i, t, 1.5)) { for (const m of this.crew) m.gas = Math.max(0, m.gas - 30); this.events.push({ type: 'chomp', i: o.i }); }
         this.contact(rx, rz, nx, nz, dep, o.bounce ?? 0.4, ovx, ovz, o.kind);
+        if (o.kick && live) { // pinball: it always throws you off, however gently you touched it
+          const v = this.vx * nx + this.vz * nz; if (v < o.kick) { this.vx += nx * (o.kick - v); this.vz += nz * (o.kick - v); } if (this.once('bump' + o.i, t, 0.3)) this.events.push({ type: 'bump', i: o.i });
+        }
       }
       if (others) for (const r of others) {
         if (r === this || Math.hypot(r.x - px, r.z - pz) > 5 || Math.abs((r.h || 0) - this.h) > 1.3) continue;
@@ -160,6 +171,10 @@ export class RaftSim {
       if (Math.hypot(this.x - g.x, this.z - g.z) > g.r || this.h > 3 || !this.once('gas' + i, t, RAFT.boomCd)) continue;
       const l = Math.hypot(fx, fz) || 1; this.vx += fx / l * RAFT.boom; this.vz += fz / l * RAFT.boom; this.vy = Math.max(this.vy, RAFT.boomUp); this.boost = Math.max(this.boost, 0.7); this.dizzy = Math.max(this.dizzy, 0.25); this.events.push({ type: 'boom', i });
     }
+    if (R.bolts) for (const [i, b] of R.bolts.entries()) {
+      if (this.h > 4 || this.z < b.z - b.r || this.z > b.z + (b.rows - 1) * b.gap + b.r) continue; const s = boltState(b, t); if (s.k < 2) continue;
+      for (let r = 0; r < b.rows; r++) { const z = b.z + r * b.gap; if (Math.abs(this.z - z) > b.r) continue; const safe = boltSafe(b, s.n, r); for (let l = 0; l < b.lanes; l++) if (l !== safe && Math.hypot(this.x - b.x(r, l), this.z - z) < b.r && this.once('bolt' + i, t, 1)) { this.vx *= 0.55; this.vz *= 0.55; this.vy = Math.max(this.vy, RAFT.zapUp); this.w += l % 2 ? 6 : -6; this.dizzy = 1; for (const m of this.crew) m.gas = Math.max(0, m.gas - RAFT.zap); this.events.push({ type: 'zap', i }); } }
+    }
     if (R.wave && this.z < R.wave(t)) { // the Flush: it tosses you forward, spins you round and takes your gas
       const v = (R.wave(t + 0.1) - R.wave(t)) / 0.1; this.vz += Math.max(0, v + 3 - this.vz) * 6 * dt;
       if (this.once('wave', t, 1.6)) { this.vy = Math.max(this.vy, 12); this.vz = Math.max(this.vz, v + 5); /* high enough to clear anything it could be pinned against */ this.vx += (R.center(this.z + 8) - this.x) * 0.5; this.w += this.x > R.center(this.z) ? -5 : 5; this.dizzy = 1.1; for (const m of this.crew) m.gas = Math.max(0, m.gas - 25); this.events.push({ type: 'flush' }); }
@@ -173,27 +188,29 @@ export class RaftSim {
     const rn = rz * nx - rx * nz, j = (-(1 + e) * vn) / (1 + rn * rn * 0.35);
     this.vx += nx * j; this.vz += nz * j; this.w += rn * j * 0.35;
     if (-vn > 3) this.dizzy = Math.max(this.dizzy, Math.min(1.1, -vn * 0.1));
-    if (-vn > 3 && this.hitCd <= 0) { this.hitCd = 0.3; this.events.push({ type: 'crash', v: -vn, kind }); }
+    if (-vn > 3 && this.hitCd <= 0 && kind !== 'bumper') { this.hitCd = 0.3; this.events.push({ type: 'crash', v: -vn, kind }); }
   }
 }
 
 /** Steering brain: picks the clearest lane ahead, then decides between paddling and tooting. */
 export function raftBrain(raft, m, t, skill, rand) {
   const R = raft.river, v = Math.max(5, raft.vz), look = 16 + v * 1.2, near = [];
-  for (const o of R.obstacles) if (o.z > raft.z - 3 && o.z < raft.z + look + 6 && o.gone === undefined && !(raft.h > 1 && o.z - raft.z < 7)) near.push(o);
+  for (const o of R.obstacles) if (o.z > raft.z - 3 - (o.roam || 0) && o.z < raft.z + look + 6 + (o.roam || 0) && o.gone === undefined && !(raft.h > 1 && o.z - raft.z < 7)) near.push(o);
+  const storm = skill > 0 && R.bolts?.filter((b) => b.z < raft.z + look && b.z + b.rows * b.gap > raft.z);
   const lane = (i, z) => R.center(z) + (i / 5) * (R.half(z) - 3.2);
   let best = 1e9, tx = raft.x;
   for (let i = -5; i <= 5; i++) {
     const at = (z) => lane(i, z), goal = at(raft.z + look * 0.6);
     let cost = Math.abs(goal - raft.x) * 0.22 + Math.abs(i) * 0.12 + (m.lane === i ? -0.8 : 0);
     for (const o of near) {
-      const dz = o.z - raft.z, eta = Math.max(0, dz) / v; if (o.ramp && raft.z < o.ramp.z + 2 && Math.abs(at(o.ramp.z) - o.ramp.x) < o.ramp.hw - 0.7) continue; // this lane flies over it
+      let dz = o.z - raft.z, eta = Math.max(0, dz) / v; if (o.roam) { o.at(t + 0.4, o.pose); if (o.pose.off) continue; const close = v + o.speed; dz = o.pose.z - raft.z; if (dz < -3) continue; eta = dz / close; } if (o.ramp && raft.z < o.ramp.z + 2 && Math.abs(at(o.ramp.z) - o.ramp.x) < o.ramp.hw - 0.7) continue; // this lane flies over it
       o.at(t + eta, o.pose); if (o.pose.off) continue;
-      const turn = Math.min(1, Math.max(0, dz) / (v * 1.1)), x = raft.x + (at(o.z) - raft.x) * turn;
+      const turn = Math.min(1, Math.max(0, dz) / (v * 1.1)), x = raft.x + (at(raft.z + dz) - raft.x) * turn;
       const wide = o.shape === 'circle' ? o.r : Math.abs(Math.cos(o.pose.rot)) * o.hx + Math.abs(Math.sin(o.pose.rot)) * o.hz, gap = Math.abs(x - o.pose.x) - wide - 2.5;
       if (gap < 0.8) cost += (0.8 - gap) * (o.smash && v > 7 ? 1 : 3) / (0.5 + eta);
     }
-    for (const w of R.whirls) { const dz = w.z - raft.z; if (dz > -4 && dz < look) cost += Math.max(0, w.r - Math.abs(at(w.z) - w.x)) * 0.5; }
+    for (const w of R.whirls) { const dz = w.z - raft.z; if (dz > -4 && dz < look) cost += Math.max(0, w.r - Math.abs(at(w.z) - whirlX(w, t + Math.max(0, dz) / v))) * 0.5; }
+    if (storm) for (const b of storm) for (let r = 0; r < b.rows; r++) { const z = b.z + r * b.gap, eta = (z - raft.z) / v; if (eta < -0.2) continue; const s = boltState(b, t + Math.max(0.05, eta)), s2 = boltState(b, t + Math.max(0.05, eta) + 0.22); if (s.k < 2 && s2.k < 2) continue; const q = s.k === 2 ? s : s2, safe = boltSafe(b, q.n, r); for (let l = 0; l < b.lanes; l++) if (l !== safe) cost += Math.max(0, b.r + 0.6 - Math.abs(at(z) - b.x(r, l))) * 1.4; }
     if (cost < best) { best = cost; tx = goal; m.lane = i; }
   }
   // nose against a rock or gate: slide round it towards the chosen lane instead of pushing harder

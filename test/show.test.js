@@ -14,10 +14,10 @@ class FakeClient {
   send(m) { if (typeof m === 'string') { const j = JSON.parse(m); this.got.push(j); if (j.t === 'level') this.level = j; } else this.bytes += m.byteLength; }
   types(t) { return this.got.filter((m) => m.t === t); }
   drive(room, p) {
-    const T = room.lastTick - room.go;
+    const T = room.lastTick - room.go; if (room.phase === 'intro') room.loaded(p, room.round);
     if (!this.plays || room.level.type === 'raft' || !p.alive || p.spectator || p.finished || !['intro', 'play'].includes(room.phase)) return;
     if (this.for !== room.level) { this.for = room.level; this.bot = new Bot(room, p); this.bot.sim.spawn(p.w.x, p.w.y, p.w.z, p.w.yaw); }
-    const s = this.bot.sim; this.bot.step(T, []);
+    if (room.phase === 'intro') room.loaded(p, room.round); const s = this.bot.sim; this.bot.step(T, []);
     for (const e of s.events) { if (e.type === 'tile') room.tile(e.i); if (e.type === 'door') room.door(p, e.i); if (e.type === 'blast') room.blast(p, s.x, s.y, s.z); } s.events.length = 0;
     room.onState(p, s.toWire());
   }
@@ -51,8 +51,8 @@ test('five-round party show uses different levels and ends on a final', () => {
 });
 
 test('a whole Raft Cup: every round a different raft course, party and knockout', () => {
-  const { cl, len, took } = run({ rounds: 6, bots: 10, mode: 'party', levels: RAFT_IDS }); const lv = cl[0].types('level').filter((m) => m.id !== 'lobby').map((m) => m.id);
-  console.log(`  ${JSON.stringify(len)} total ${took.toFixed(0)}s`); assert.deepEqual([...new Set(lv)].sort(), [...RAFT_IDS].sort(), 'all six, none twice'); assert.equal(cl[0].types('roundEnd').length, 6); assert.equal(cl[0].types('podium').length, 1);
+  const { cl, len, took } = run({ rounds: RAFT_IDS.length, bots: 10, mode: 'party', levels: RAFT_IDS }); const lv = cl[0].types('level').filter((m) => m.id !== 'lobby').map((m) => m.id);
+  console.log(`  ${JSON.stringify(len)} total ${took.toFixed(0)}s`); assert.deepEqual([...new Set(lv)].sort(), [...RAFT_IDS].sort(), 'all of them, none twice'); assert.equal(cl[0].types('roundEnd').length, RAFT_IDS.length); assert.equal(cl[0].types('podium').length, 1);
   const ko = run({ rounds: 4, bots: 10, mode: 'knockout', levels: RAFT_IDS }).cl[0]; assert.equal(ko.types('podium').length, 1); console.log(`  knockout survivors ${ko.types('roundEnd').map((e) => e.rows.filter((r) => !r.out).length).join(' ')}`);
 });
 
@@ -72,6 +72,18 @@ test('knockout shrinks the field to one winner', () => {
   }
 });
 
+test('a public room gives stragglers 45 seconds, then they sit out round one only', () => {
+  const room = new Room('PUB', { ...DEFAULT_SETTINGS, bots: 4, rounds: 2, public: true, levels: ['river', 'swamp'] }, { auto: true }); room.auto = true; room.fitBots(); const a = new FakeClient(false), b = new FakeClient(false), pa = room.addHuman(a, 'Keen', {}, 'a'), pb = room.addHuman(b, 'Away', {}, 'b');
+  const run = (sec, stop = () => false) => { for (let i = 0; i < sec * 60 && !stop(); i++) { clock += 1 / 60; room.tick(clock); if (room.phase === 'intro') for (const p of [pa, pb]) room.loaded(p, room.round); } };
+  run(60); assert.equal(room.phase, 'lobby', 'nobody ready, nobody waiting'); room.setReady(pa, true); run(40); assert.equal(room.phase, 'lobby'); run(6); assert.equal(room.phase, 'intro'); assert.equal(pa.spectator, false); assert.equal(pb.spectator, true, 'missed round one');
+  run(400, () => room.round === 2); assert.equal(pb.spectator, false, 'in for round two'); run(500, () => room.phase === 'lobby'); assert.equal(room.phase, 'lobby'); assert.ok(!pa.ready && !pb.ready, 'everybody readies up again'); run(10); assert.equal(room.phase, 'lobby');
+});
+
+test('somebody who never finishes loading cannot hold the game up for ever', () => {
+  const room = new Room('SLOW', { ...DEFAULT_SETTINGS, bots: 2, rounds: 1, levels: ['river'] }); room.fitBots(); const a = new FakeClient(false), pa = room.addHuman(a, 'A', {}, 'a'); room.addHuman(new FakeClient(false), 'Stuck', {}, 'b'); room.start(); room.loaded(pa, 1); const t0 = clock; let saw = 0;
+  while (room.phase === 'intro' && clock - t0 < 60) { clock += 1 / 60; room.tick(clock); const T = room.lastTick - room.go; assert.ok(T >= saw - 20); saw = T; } assert.equal(room.phase, 'play'); assert.ok(clock - t0 > 10 && clock - t0 < 30, `${(clock - t0).toFixed(1)}s`);
+});
+
 test('joining, reconnecting, host handover and room limits', () => {
   const room = new Room('ABCD', { ...DEFAULT_SETTINGS, bots: 5, maxPlayers: 4 }); room.fitBots(); assert.equal(room.players.size, 4);
   const ws = Array.from({ length: 5 }, () => new FakeClient(false)), p = ws.map((w, i) => room.addHuman(w, `P${i}`, {}, `t${i}`));
@@ -83,7 +95,7 @@ test('joining, reconnecting, host handover and room limits', () => {
 
 test('joining mid-round means spectating, then playing the next round', () => {
   const room = new Room('LATE', { ...DEFAULT_SETTINGS, bots: 5, rounds: 2, levels: ['gauntlet', 'tag'] }); const a = new FakeClient(), pa = room.addHuman(a, 'A', {}, 'a'); room.start();
-  for (let i = 0; i < 700; i++) { clock += 1 / 60; room.tick(clock); }
+  room.loaded(pa, 1); for (let i = 0; i < 700; i++) { clock += 1 / 60; room.tick(clock); }
   assert.equal(room.phase, 'play'); const b = new FakeClient(), pb = room.addHuman(b, 'B', {}, 'b'); assert.equal(pb.spectator, true); assert.equal(b.level.play, false);
   for (let i = 0; i < 60 * 400 && room.round < 2; i++) { clock += 1 / 60; room.tick(clock); a.drive(room, pa); } assert.equal(room.round, 2); assert.equal(pb.spectator, false); assert.equal(b.level.play, true);
   assert.ok(LEVEL_IDS.length >= 10);

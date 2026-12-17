@@ -17,7 +17,7 @@ before(async () => {
 after(() => proc.kill());
 
 class Client {
-  static async open(name, token = `t-${name}`, port = PORT) { const c = new Client(); c.got = []; c.snaps = []; c.ws = new WebSocket(`ws://localhost:${port}/ws`); c.ws.binaryType = 'arraybuffer'; c.ws.on('message', (d, bin) => { if (bin) c.snaps.push(decodeSnapshot(new DataView(d))); else c.got.push(JSON.parse(d.toString())); }); await new Promise((r) => c.ws.on('open', r)); c.send({ t: 'hello', name, cos: {}, token }); return c; }
+  static async open(name, token = `t-${name}`, port = PORT) { const c = new Client(); c.got = []; c.snaps = []; c.ws = new WebSocket(`ws://localhost:${port}/ws`); c.ws.binaryType = 'arraybuffer'; c.ws.on('message', (d, bin) => { if (bin) c.snaps.push(decodeSnapshot(new DataView(d))); else { const m = JSON.parse(d.toString()); c.got.push(m); if (m.t === 'level' && m.phase === 'intro' && !c.slow) c.send({ t: 'loaded', round: m.round }); } }); await new Promise((r) => c.ws.on('open', r)); c.send({ t: 'hello', name, cos: {}, token }); return c; }
   send(m) { this.ws.send(JSON.stringify(m)); }
   async wait(t, ok = () => true, ms = 4000) { for (let i = 0; i < ms / 20; i++) { const m = this.got.findLast((q) => q.t === t && ok(q)); if (m) return m; await sleep(20); } throw new Error(`no "${t}" arrived; saw ${[...new Set(this.got.map((m) => m.t))]}`); }
 }
@@ -28,13 +28,25 @@ test('create, join by code, see each other move, chat, ready, kick', async () =>
   const lv = await b.wait('level'), L = buildLevel('lobby', 1), sim = new PlayerSim(new World(L), jb.n), sp = L.spawns[lv.spawn]; sim.spawn(sp.x, sp.y, sp.z, sp.yaw); sim.x += 2; const w = sim.toWire();
   for (let i = 0; i < 6; i++) { b.ws.send(encodeState(w)); await sleep(40); } const seen = a.snaps.at(-1).players.get(jb.n); assert.ok(seen, 'Ann receives Bob'); assert.ok(Math.abs(seen.x - w.x) < 0.05);
   b.send({ t: 'chat', m: '  hello  ' }); assert.equal((await a.wait('chat')).m, 'hello'); b.send({ t: 'ready', v: true }); await a.wait('room', (r) => r.players.find((p) => p.n === jb.n)?.ready);
-  b.send({ t: 'set', s: { rounds: 9 } }); b.send({ t: 'kick', n }); b.send({ t: 'start' }); await sleep(150); assert.equal(a.got.findLast((m) => m.t === 'room').settings.rounds, 5, 'guests cannot change settings'); assert.equal(a.got.findLast((m) => m.t === 'room').phase, 'lobby', 'guests cannot start');
+  b.send({ t: 'set', s: { rounds: 9 } }); b.send({ t: 'kick', n }); b.send({ t: 'start' }); await sleep(150); assert.equal(a.got.findLast((m) => m.t === 'room').settings.rounds, 5, 'guests cannot change settings'); assert.equal(a.got.findLast((m) => m.t === 'room').phase, 'lobby', 'one person cannot start it for everybody');
   a.send({ t: 'kick', n: jb.n }); await b.wait('kicked'); await a.wait('room', (r) => !r.players.some((p) => p.n === jb.n)); a.ws.close(); b.ws.close();
 });
 
 test('a dropped player gets the same seat back mid-show', async () => {
   const a = await Client.open('Host'), b = await Client.open('Drop', 'same-token'); a.send({ t: 'create' }); const { code } = await a.wait('joined'); b.send({ t: 'join', code }); const j1 = await b.wait('joined');
-  a.send({ t: 'start' }); await b.wait('level', (m) => m.phase === 'intro'); b.ws.terminate(); await sleep(200); const b2 = await Client.open('Drop', 'same-token'); b2.send({ t: 'join', code }); const j2 = await b2.wait('joined'); assert.equal(j2.n, j1.n); assert.equal(j2.back, true); a.send({ t: 'endshow' }); await b2.wait('level', (m) => m.id === 'lobby'); a.ws.close(); b2.ws.close();
+  for (const c of [a, b]) c.send({ t: 'ready', v: true }); await b.wait('level', (m) => m.phase === 'intro', 9000); b.ws.terminate(); await sleep(200); const b2 = await Client.open('Drop', 'same-token'); b2.send({ t: 'join', code }); const j2 = await b2.wait('joined'); assert.equal(j2.n, j1.n); assert.equal(j2.back, true); a.send({ t: 'endshow' }); await b2.wait('level', (m) => m.id === 'lobby'); a.ws.close(); b2.ws.close();
+});
+
+test('nothing starts until everybody is ready, and everybody sees the same countdown', async () => {
+  const a = await Client.open('Eager'), b = await Client.open('Snack break'); a.send({ t: 'create' }); const { code, n } = await a.wait('joined'); b.send({ t: 'join', code }); const jb = await b.wait('joined');
+  const room = () => a.got.findLast((m) => m.t === 'room'); a.send({ t: 'set', s: { levels: ['river'], rounds: 1, bots: 2 } }); a.send({ t: 'ready', v: true }); a.send({ t: 'start' }); await a.wait('room', (r) => r.players.find((p) => p.n === n)?.ready); await sleep(5600);
+  assert.equal(room().phase, 'lobby', 'the host alone cannot start it'); assert.equal(room().startAt, 0); assert.equal(room().waitEnd, 0, 'a private room waits for as long as it takes');
+  b.send({ t: 'ready', v: true }); const on = await b.wait('room', (r) => r.startAt > 0); assert.equal(on.startAt, (await a.wait('room', (r) => r.startAt > 0)).startAt);
+  b.send({ t: 'ready', v: false }); await a.wait('room', (r) => !r.startAt); await sleep(5300); assert.equal(room().phase, 'lobby', 'changing your mind stops the countdown');
+  b.send({ t: 'ready', v: true }); await a.wait('room', (r) => r.startAt > 0); const c = await Client.open('Just arrived'); c.slow = true; c.send({ t: 'join', code }); const jc = await c.wait('joined'); await a.wait('room', (r) => r.players.length >= 3 && !r.startAt, 2000);
+  c.send({ t: 'ready', v: true }); const lv = await a.wait('level', (m) => m.phase === 'intro', 9000); assert.deepEqual(lv.wait, [], 'nobody is nagged while the intro is still running');
+  const held = await a.wait('go', (m) => m.wait.length > 0, 12000); assert.deepEqual(held.wait, [jc.n], 'only the slow loader is named'); assert.ok(held.go > lv.go + 0.5, 'the round is held back for them');
+  c.send({ t: 'loaded', round: lv.round }); await a.wait('go', (m) => !m.wait.length); await c.wait('room', (r) => r.phase === 'play', 9000); for (const q of [a, b, c]) q.ws.close();
 });
 
 test('quick play shares one public room, bad codes and garbage are handled', async () => {
@@ -48,13 +60,13 @@ test('quick play shares one public room, bad codes and garbage are handled', asy
 test('Raft Cup is its own queue and only plays raft courses', async () => {
   const a = await Client.open('R1'), b = await Client.open('R2'), m = await Client.open('M'); a.send({ t: 'quick', cup: true }); const ja = await a.wait('joined'); b.send({ t: 'quick', cup: true }); assert.equal((await b.wait('joined')).code, ja.code, 'rafters meet each other');
   m.send({ t: 'quick' }); assert.notEqual((await m.wait('joined')).code, ja.code, 'mixed shows are separate'); const r = await a.wait('room'); assert.deepEqual([...r.settings.levels].sort(), [...RAFT_IDS].sort());
-  a.send({ t: 'start' }); const lv = await a.wait('level', (q) => q.phase === 'intro'); assert.ok(RAFT_IDS.includes(lv.id), lv.id); assert.deepEqual(lv.broke, []); for (const c of [a, b, m]) c.ws.close();
+  for (const c of [a, b]) c.send({ t: 'ready', v: true }); const lv = await a.wait('level', (q) => q.phase === 'intro', 9000); assert.ok(RAFT_IDS.includes(lv.id), lv.id); assert.deepEqual(lv.broke, []); for (const c of [a, b, m]) c.ws.close();
 });
 
 test('two friends share a raft and both of them steer it', async () => {
   const a = await Client.open('Port'), b = await Client.open('Starboard'); a.send({ t: 'create' }); const { code } = await a.wait('joined'); b.send({ t: 'join', code }); await b.wait('joined');
-  a.send({ t: 'set', s: { levels: ['river'], rounds: 1, bots: 0 } }); await a.wait('room', (r) => r.settings.bots === 0 && r.players.length === 2); b.send({ t: 'ready', v: true }); a.send({ t: 'start' });
-  const lv = await a.wait('level', (m) => m.id === 'river'); assert.equal(lv.rafts.length, 1, 'same boat'); assert.equal(lv.rafts[0].filter(Boolean).length, 2); await a.wait('room', (r) => r.phase === 'play', 14000);
+  a.send({ t: 'set', s: { levels: ['river'], rounds: 1, bots: 0 } }); await a.wait('room', (r) => r.settings.bots === 0 && r.players.length === 2); b.send({ t: 'ready', v: true }); a.send({ t: 'ready', v: true });
+  const lv = await a.wait('level', (m) => m.id === 'river', 9000); assert.equal(lv.rafts.length, 1, 'same boat'); assert.equal(lv.rafts[0].filter(Boolean).length, 2); await a.wait('room', (r) => r.phase === 'play', 14000);
   const c = buildLevel('river', lv.seed).river.center, off = () => { const r = a.snaps.at(-1).rafts[0]; return r.x - c(r.z); }, vx = () => a.snaps.at(-1).rafts[0].vx;
   const hold = async (who, ang, fart, ms) => { for (let i = 0; i < ms / 50; i++) { for (const w of who) w.ws.send(encodeRaftInput(ang, 1, fart)); await sleep(50); } for (const w of who) w.ws.send(encodeRaftInput(0, 0, false)); };
   const x0 = off(); await hold([a], Math.PI / 2, true, 500); assert.ok(off() - x0 > 1, `Port pushes one way: ${(off() - x0).toFixed(1)}`); await sleep(1000);

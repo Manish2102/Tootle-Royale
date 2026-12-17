@@ -92,8 +92,9 @@ wss.on('connection', (ws) => {
     solo: (m) => { const r = openRoom({ ...DEFAULT_SETTINGS, bots: 7, rounds: m.cup ? RAFT_IDS.length : m.level ? 1 : 4, levels: m.cup ? RAFT_IDS.slice() : m.level ? [String(m.level)] : null }); enter(r); if (c.room) c.room.start(); },
     leave: () => { quit(true); send({ t: 'left' }); },
     set: (m) => { if (isHost() && c.room.phase === 'lobby' && m.s && typeof m.s === 'object') c.room.configure(m.s); },
-    start: () => { if (isHost()) c.room.start(); },
-    ready: (m) => { if (c.p) { c.p.ready = !!m.v; c.room.sync(); } },
+    ready: (m) => { if (c.p) c.room.setReady(c.p, !!m.v); },
+    start: () => { if (c.p) c.room.setReady(c.p, true); }, // a tab still running the version with a START button
+    loaded: (m) => { if (c.p) c.room.loaded(c.p, m.round | 0); },
     kick: (m) => { if (!isHost() || m.n === c.p.n) return; const k = c.room.players.get(m.n); if (!k) return; if (k.bot) { c.room.settings.bots = Math.max(0, c.room.list.filter((p) => p.bot).length - 1); c.room.drop(k.n); c.room.sync(); return; } const w = k.ws; c.room.send(k, { t: 'kicked' }); c.room.leave(k, true); w?.emit('kicked'); },
     endshow: () => { if (isHost() && c.room.phase !== 'lobby') c.room.toLobby(); },
     chat: (m) => { const s = cleanText(m.m, 120); if (s && c.p) c.room.cast({ t: 'chat', n: c.p.n, name: c.p.name, m: s }); },

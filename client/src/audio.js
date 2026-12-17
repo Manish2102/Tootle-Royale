@@ -120,6 +120,12 @@ export class Sound {
       case 'gust': H(350, 900, 1.4, { v: 0.35, q: 0.8 }); break;
       case 'rumble': H(120, 260, 1.2, { v: 1.1 * k, q: 0.5 }); T(48, 40, 1.1, { v: 0.8 * k }); break;
       case 'flush': H(1500, 160, 1.9, { v: 1, q: 0.6 }); for (let i = 0; i < 7; i++) T(rnd(160, 320), rnd(420, 700), 0.12, { v: 0.35, at: 0.3 + i * 0.17 }); this.fart('wet', pos, { v: 0.9, rate: 0.8 }); break;
+      case 'pinball': [1568, 2093, 1568].forEach((f, i) => T(f, f, 0.12, { type: 'square', v: 0.11, at: i * 0.045 })); T(240, 620, 0.12, { type: 'triangle', v: 0.6 }); break;
+      case 'thunder': H(5200, 900, 0.12, { v: 1.1 * k }); H(900, 60, 1.6, { v: 1.2 * k, q: 0.4, at: 0.03 }); T(70, 26, 1.3, { v: 1 * k, at: 0.03 }); break;
+      case 'zap': for (let i = 0; i < 5; i++) T(rnd(1800, 3400), rnd(200, 500), 0.06, { type: 'sawtooth', v: 0.18, at: i * 0.04 }); H(6000, 1200, 0.3, { v: 0.7 }); break;
+      case 'burp': T(105, 62, 1.5, { type: 'sawtooth', v: 0.5 * k, a: 0.04 }); T(128, 70, 1.4, { type: 'square', v: 0.16 * k, a: 0.04 }); H(260, 120, 1.5, { v: 0.9 * k, q: 2.2 }); this.fart('tuba', pos, { v: 0.9 * k, rate: 0.6 }); break;
+      case 'squelch': H(500, 140, 0.22, { v: 0.9, q: 1.6 }); T(220, 80, 0.2, { v: 0.6 }); break;
+      case 'ding': T(1319, 1319, 0.2, { type: 'triangle', v: 0.22 }); T(1976, 1976, 0.24, { v: 0.12, at: 0.03 }); break;
       case 'boost': H(400, 2600, 0.5, { v: 0.45 }); T(200, 900, 0.4, { type: 'triangle', v: 0.35 }); break;
       case 'click': T(620, 920, 0.06, { type: 'triangle', v: 0.35 }); break;
       case 'hover': T(880, 900, 0.03, { v: 0.1 }); break;

@@ -23,6 +23,12 @@ export const LINES = {
   jet: ['HOT BUNS!', 'RING OF FIRE!', 'SPICY!', 'VINDALOOOOO!'],
   land: ['SPLASHDOWN!', 'WHEEEEE!', 'BELLY FLOP!', 'Perfect 10!'],
   flushed: ['Now wash your hands', 'Round and round you go', 'You should have gone before we left', 'Please keep farting'],
+  burp: ['BUUUUURP!', 'REVERSE GEAR!', 'PARDON YOU!', 'ACID REFLUX!', 'COMING BACK UP!'],
+  bump: ['BOING!', '+500!', '+1000!', 'TILT!', 'MULTI-BOWL!', 'EXTRA BALL!', 'JACKPOT!'],
+  zap: ['ZAPPED!', 'SHOCKING!', 'WHO CHARGED MY PHONE?!', 'MEDIUM RARE!', 'THUNDERPANTS!'],
+  spout: ['UP WE GO!', 'SPIN CYCLE!', 'TWISTER!', 'WRONG KIND OF WIND!'],
+  hollow: ['That one was hollow', 'Blue cheese, blue you', 'Gouda-bye!', 'Not so grate', 'Full of holes, like the plan'],
+  behind: ['BEHIND YOU!', 'CHECK YOUR REAR!', 'WATCH YOUR BEHIND!', 'INCOMING FROM THE BACK DOOR!'],
   load: ['Soaking the beans…', 'Greasing the sweepers…', 'Calibrating cheek physics…', 'Opening a window…', 'Asking who dealt it…', 'Fluffing the whoopee cushions…'],
 };
 export const line = (k, a = '', b = '') => p(LINES[k] || LINES.fell).replaceAll('{a}', a).replaceAll('{b}', b);

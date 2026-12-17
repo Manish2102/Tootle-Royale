@@ -1,8 +1,10 @@
 // Bot brains. They drive the very same PlayerSim the browser uses, so they obey the same physics.
 import { PlayerSim, sphereHit } from '../shared/physics.js';
 import { ST, STEP, MOVE } from '../shared/constants.js';
+import { clamp, rotate } from '../shared/math.js';
+import { WALL, wallZ } from '../shared/levels/hard.js';
 
-const REACT = [0.6, 0.86, 0.96];
+const REACT = [0.6, 0.86, 0.96], GUESS = [0.34, 0.24, 0.15], CARE = [0.55, 0.8, 0.93], BLIND = [0.16, 0.1, 0.06];
 
 export class Bot {
   constructor(room, player) {
@@ -12,7 +14,7 @@ export class Bot {
     this.side = 0; this.sideT = 0; this.jumpCd = 0; this.think = 0; this.tx = 0; this.tz = 0; this.door = null;
     this.delay = Math.random() * (1.1 - this.skill * 0.4); this.seen = new Map(); this.turboT = 0; this.emoteT = 4 + Math.random() * 10;
     this.input = { mx: 0, mz: 0, jump: false, jumpEdge: false, turbo: false, dive: false, blast: false };
-    this._n = [0, 0, 0]; this._v = [0, 0, 0]; this.known = new Set(); this.lastCp = -1; this.fails = 0;
+    this._n = [0, 0, 0]; this._v = [0, 0, 0]; this._p = [0, 0, 0]; this._q = [0, 0, 0, 1]; this.known = new Set(); this.lastCp = -1; this.fails = 0;
   }
 
   /** Runs one fixed step. `t` is round time (negative before GO). */
@@ -23,12 +25,12 @@ export class Bot {
     if (t > this.delay && s.state !== ST.OUT) {
       this.jumpCd -= STEP; this.sideT -= STEP; this.think -= STEP; this.turboT -= STEP;
       if (L.type === 'race') this.race(t);
-      else if (L.id === 'crumpets') this.crumpets();
+      else if (L.id === 'crumpets') this.crumpets(); else if (L.walls) this.walls(t);
       else if (L.type === 'tag') this.tag(others);
       else if (L.type === 'ball') this.ball();
       else this.wander(t);
       this.hazards(t);
-      this.social(others);
+      this.social(others, t);
     }
     s.step(inp, t, others);
     // a whoopee cushion never lets you "arrive": bouncing on it counts
@@ -61,13 +63,17 @@ export class Bot {
   }
 
   race(t) {
-    const s = this.sim, L = this.room.level, P = L.path;
+    const s = this.sim, room = this.room, L = room.level, P = L.path;
     if (s.justRespawned) { s.justRespawned = false; this.resync(); if (s.cp === this.lastCp) { if (++this.fails % 5 === 0) s.eat('burrito'); } else { this.lastCp = s.cp; this.fails = 1; } }
     let w = P[Math.min(this.i, P.length - 1)], x = w.x + this.lat * w.tol, z = w.z, y = w.y;
     // aim at moving platforms where they are, not where they were drawn
     const plat = this.platformNear(w);
     let wait = false;
     if (plat) { x = plat.wp[0] + this.lat * 0.5; z = plat.wp[2]; y = plat.wp[1] + plat.hy; }
+    if (w.lies) { // nobody told the bots which slices are solid either
+      if (this.lieI !== this.i) { this.lieI = this.i; const l = w.lies.filter((i) => !room.tiles.has(i)); this.lie = l.length && Math.random() < GUESS[this.skill] ? l[Math.floor(Math.random() * l.length)] : -1; }
+      if (this.lie >= 0) { const q = L.tiles[this.lie]; x = q.x; z = q.z; }
+    }
     const row = w.row ?? P[this.i - 1]?.row;
     if (row !== undefined) { const d = this.pickDoor(row); if (d) x = d.x + this.lat * 0.5; }
     const d = Math.hypot(x - s.x, z - s.z);
@@ -78,18 +84,26 @@ export class Bot {
       const n = P[this.i + 1], ex = n.x - w.x, ez = n.z - w.z; // overshot it already?
       if (!plat && row === undefined && (s.x - w.x) * ex + (s.z - w.z) * ez > 0.5 && Math.abs(y - s.y) < 2.4 && s.grounded && Math.hypot(s.x - w.x, s.z - w.z) < 6) this.next();
     }
-    if (wait) return;
+    if (wait || (w.mind && this.mind(w.mind, t))) return;
     this.steer(x, z);
     this.footing(y);
     if (s.grounded && s.gas > 55 && this.turboT <= 0 && d > 7 && Math.random() < 0.004 * (1 + this.skill)) this.turboT = 0.5 + Math.random() * 0.8;
     if (this.turboT > 0 && s.grounded && d > 4) this.input.turbo = true;
     this.unstick();
   }
+  /** Something big swings across the way ahead. Is it going to be there when we get there? */
+  mind(m, t) {
+    const s = this.sim, dz = m.z - s.z; if (dz < m.r + 0.9 || !s.grounded) return false;
+    if (this.minds !== m) { this.minds = m; this.bold = Math.random() > CARE[this.skill]; } if (this.bold) return false;
+    const eta = dz / MOVE.speed, q = this._q, p = this._p, v = this._v;
+    for (const k of [-0.12, 0.08, 0.3]) { this.room.world.motions[m.m].fn(t + eta + k, p, q); rotate(q, m.at[0], m.at[1], m.at[2], v); if (v[1] + p[1] < s.y + 3.4 && Math.abs(v[0] + p[0] - s.x) < m.hx + 1) return dz < m.r + 3.4; }
+    return false;
+  }
   next() { if (this.i < this.room.level.path.length - 1) { this.i++; this.lat = (Math.random() - 0.5) * 2; } }
   resync() {
     const s = this.sim, P = this.room.level.path; let best = 1e9, bi = 1;
     P.forEach((p, i) => { const d = Math.hypot(p.x - s.x, (p.y - s.y) * 2, p.z - s.z); if (d < best) { best = d; bi = i; } });
-    this.i = Math.max(1, bi); this.door = null; this.lat = (Math.random() - 0.5) * 2;
+    this.i = Math.max(1, bi); this.door = null; this.lieI = -1; this.lat = (Math.random() - 0.5) * 2;
   }
   platformNear(w) {
     if (w.plats === undefined) {
@@ -127,12 +141,12 @@ export class Bot {
     if (!s.grounded) return;
     for (const p of w.dynamic) {
       if (!p.hit || p.gone) continue;
-      const dx = p.wp[0] - s.x, dz = p.wp[2] - s.z; if (Math.hypot(dx, dz) > p.rad + 3.5 || Math.abs(p.wp[1] - s.y) > p.rad + 3) continue;
-      const R = 3.2, d = sphereHit(p, s.x, s.y + 0.6, s.z, R, n); if (d <= 0) { if (this.seen.has(p.i) && t - this.seen.get(p.i) > 0.8) this.seen.delete(p.i); continue; }
+      const dx = p.wp[0] - s.x, dz = p.wp[2] - s.z; if (Math.hypot(dx, dz) > p.rad + 4.6 || Math.abs(p.wp[1] - s.y) > p.rad + 3) continue;
+      const up = p.why === 'rolling log', R = up ? 4.4 : 3.2, d = /* running uphill, so jump sooner */ sphereHit(p, s.x, s.y + 0.6, s.z, R, n); if (d <= 0) { if (this.seen.has(p.i) && t - this.seen.get(p.i) > 0.8) this.seen.delete(p.i); continue; }
       const v = w.pointVel(p, s.x - n[0], s.y + 0.6, s.z - n[2], this._v), close = (v[0] - s.vx) * n[0] + (v[2] - s.vz) * n[2];
       if (close < 2 || this.seen.has(p.i)) continue;
       const eta = (R - d) / close;
-      if (eta < 0.2 + 0.06 * this.skill) { this.seen.set(p.i, t); if (Math.random() < REACT[this.skill] && p.wp[1] - s.y < 1.8) { this.jumpCd = 0; this.jump(); } }
+      if (eta < 0.2 + 0.06 * this.skill + (up ? 0.05 : 0)) { this.seen.set(p.i, t); if (Math.random() < REACT[this.skill] && p.wp[1] - s.y < 1.8) { this.jumpCd = 0; this.jump(); } }
     }
   }
 
@@ -150,6 +164,15 @@ export class Bot {
     }
     this.steer(this.tx, this.tz, this.skill === 2 ? 0.75 : 1); this.footing(s.y);
     if (s.grounded && Math.random() < 0.008) this.jump();
+  }
+
+  /** Squeaky Bum Time: run for the nearest hole in whichever wall gets here first. */
+  walls(t) {
+    const s = this.sim; let w = null, eta = 1e9; for (const a of this.room.level.walls) { const d = (wallZ(a, t) - s.z) * a.dir; if (d > -0.9 && d / a.v < eta) { eta = d / a.v; w = a; } } if (!w) return;
+    if (this.wall !== w) { this.wall = w; this.seenAt = t + (0.5 - this.skill * 0.16) * Math.random() * 2; let best = 1e9; w.pat.forEach((k, c) => { if (k === 2 || (k === 1 && this.skill === 0)) return; const x = (c - (WALL.cols - 1) / 2) * WALL.w, q = Math.abs(x - s.x) + k * 4 + Math.random() * (5 - this.skill * 1.6); if (q < best) { best = q; this.tx = x + (Math.random() - 0.5) * 1.1; this.hop = k === 1; } });
+      if (Math.random() < BLIND[this.skill] * (0.5 + t / 40)) { this.tx = (Math.random() - 0.5) * WALL.cols * WALL.w * 0.9; this.hop = false; } } // looked at it, saw nothing
+    const zt = clamp(-w.dir * 1.2, -2, 2); if (t > this.seenAt || eta < 1) { if (Math.abs(this.tx - s.x) > 0.35 || Math.abs(zt - s.z) > 1.4) this.steer(this.tx, zt, Math.abs(this.tx - s.x) < 1 ? 0.6 : 1); if (Math.abs(this.tx - s.x) > 6 && s.gas > 30 && eta < 1.6) this.input.turbo = true; }
+    if (this.hop && eta < 0.34 && eta > 0 && s.grounded) this.jump(); this.footing(s.y);
   }
 
   wander() {
@@ -192,9 +215,9 @@ export class Bot {
     this.footing(s.y); this.unstick();
   }
 
-  social(others) {
-    const s = this.sim;
-    if (this.room.phase === 'play' && s.gas > 75 && s.blastCd <= 0 && this.room.level.type !== 'ball' && Math.random() < 0.0035) {
+  social(others, t) {
+    const s = this.sim, walls = this.room.level.walls, rude = walls ? (t > 12 ? 0.0005 : 0) : 0.0035; // a small stage with holes coming at it is dangerous enough
+    if (this.room.phase === 'play' && s.gas > 75 && s.blastCd <= 0 && this.room.level.type !== 'ball' && Math.random() < rude) {
       let c = 0; for (const o of others) if (o.n !== s.n && Math.hypot(o.x - s.x, o.z - s.z) < 4 && Math.abs(o.y - s.y) < 2) c++;
       if (c) this.input.blast = true;
     }

@@ -4,10 +4,10 @@ import { BUILD, fuse, sph, cyl, rbox, cone, cap, torus, lathe, cached } from './
 import { vertexMat, canvas, tex } from './materials.js';
 
 const V = new THREE.Vector3(), PI = Math.PI;
-const mesh = (key, parts, kind) => { const m = new THREE.Mesh(cached(key, () => fuse(parts())), vertexMat(kind)); m.castShadow = m.receiveShadow = true; return m; };
+export const mesh = (key, parts, kind) => { const m = new THREE.Mesh(cached(key, () => fuse(parts())), vertexMat(kind)); m.castShadow = m.receiveShadow = true; return m; };
 /** Chunky faceted boulder: every corner nudged, flat shaded. */
-const crag = (seed, k = 0.2, detail = 1) => { const g = new THREE.IcosahedronGeometry(1, detail), p = g.attributes.position; for (let i = 0; i < p.count; i++) { V.fromBufferAttribute(p, i); V.multiplyScalar(1 + k * Math.sin(V.x * 5.1 + seed) * Math.cos(V.z * 4.7 + seed * 2) + k * 0.6 * Math.sin(V.y * 6 + seed)); p.setXYZ(i, V.x, V.y, V.z); } g.computeVertexNormals(); return g; };
-const eyes = (x, y, z, r, c = '#1b1630') => [-1, 1].flatMap((s) => [[sph(r), '#ffffff', { p: [x * s, y, z] }], [sph(r * 0.55), c, { p: [x * s, y, z + r * 0.62] }]]);
+export const crag = (seed, k = 0.2, detail = 1) => { const g = new THREE.IcosahedronGeometry(1, detail), p = g.attributes.position; for (let i = 0; i < p.count; i++) { V.fromBufferAttribute(p, i); V.multiplyScalar(1 + k * Math.sin(V.x * 5.1 + seed) * Math.cos(V.z * 4.7 + seed * 2) + k * 0.6 * Math.sin(V.y * 6 + seed)); p.setXYZ(i, V.x, V.y, V.z); } g.computeVertexNormals(); return g; };
+export const eyes = (x, y, z, r, c = '#1b1630') => [-1, 1].flatMap((s) => [[sph(r), '#ffffff', { p: [x * s, y, z] }], [sph(r * 0.55), c, { p: [x * s, y, z + r * 0.62] }]]);
 const penguin = (x, y, z, a, s = 1) => { const c = Math.cos(a), n = Math.sin(a), at = (px, py, pz) => [x + (px * c + pz * n) * s, y + py * s, z + (-px * n + pz * c) * s], r = [0, a, 0]; return [
   [sph(0.42, 16, 12), '#26304f', { p: at(0, 0.5, 0), s: [s, 1.25 * s, 0.95 * s], r }], [sph(0.36, 14, 10), '#ffffff', { p: at(0, 0.44, 0.12), s: [0.85 * s, 1.15 * s, 0.85 * s], r }], [sph(0.3, 14, 10), '#26304f', { p: at(0, 1.05, 0), s: [s, s, s], r }],
   [cone(0.1, 0.26, 8), '#ff9d2e', { p: at(0, 1.02, 0.38), r: [PI / 2, a, 0], s }], ...[-1, 1].flatMap((q) => [[sph(0.075, 8, 6), '#ffffff', { p: at(q * 0.12, 1.12, 0.22), s }], [sph(0.04, 6, 5), '#111', { p: at(q * 0.12, 1.12, 0.285), s }], [sph(0.2, 8, 6), '#1c2540', { p: at(q * 0.42, 0.55, 0), s: [0.3 * s, 1.3 * s, 0.7 * s], r: [0, a, q * 0.35] }], [sph(0.14, 8, 6), '#ff9d2e', { p: at(q * 0.16, 0.02, 0.12), s: [s, 0.35 * s, 1.5 * s], r }]])]; };
